@@ -1,0 +1,696 @@
+package com.grimdawn.itemstats;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Replays the game's shared MINSTD stream over an item's rollable stats in the exact draw order
+ * used by the game engine, producing the real seed-applied stat values.
+ *
+ * <p>Most callers should use {@link Calculator#calculate}. This class exposes the lower-level
+ * {@link #compute} used to build it.
+ */
+public final class ItemStatEngine {
+
+    private ItemStatEngine() {
+    }
+
+    private static final double BASE_JITTER_PERCENT = 20.0;
+
+    enum Kind {
+        CHAR, FLAT, SLOWFLAT, DMG, LEECH, OFFREFLEX, OFFSLOW, OFFREDUC,
+        RETALFLAT, RETALDUR, RETALMOD, RETALREFLEX, DEF, CONV, SKILL
+    }
+
+    static final class OrderEntry {
+        final Kind kind;
+        final String field;
+        final boolean scales;
+
+        OrderEntry(Kind kind, String field, boolean scales) {
+            this.kind = kind;
+            this.field = field;
+            this.scales = scales;
+        }
+    }
+
+    /** A separate "N% Chance of ..." proc contribution not merged into the totals. */
+    static final class ProcLine {
+        final String field;
+        final Double min;
+        final Double max;
+        final Double durationMin;
+        final double chance;
+
+        ProcLine(String field, Double min, Double max, Double durationMin, double chance) {
+            this.field = field;
+            this.min = min;
+            this.max = max;
+            this.durationMin = durationMin;
+            this.chance = chance;
+        }
+    }
+
+    /** Result of a roll. */
+    public static final class Result {
+        public final Map<String, Double> stats;
+        public final List<String> unmodeledFields;
+        final List<ProcLine> procLines;
+
+        Result(Map<String, Double> stats, List<String> unmodeledFields, List<ProcLine> procLines) {
+            this.stats = stats;
+            this.unmodeledFields = unmodeledFields;
+            this.procLines = procLines;
+        }
+    }
+
+    private static final String[] CHAR = {
+        "characterStrength", "characterDexterity", "characterIntelligence", "characterLife", "characterMana",
+        "characterStrengthModifier", "characterDexterityModifier", "characterIntelligenceModifier", "characterLifeModifier",
+        "characterManaModifier", "characterLifeMultModifier", "characterOffensiveAbility", "characterDefensiveAbility",
+        "characterOffensiveAbilityModifier", "characterDefensiveAbilityModifier", "characterLifeRegen", "characterLifeRegenModifier",
+        "characterManaRegenModifier", "characterConstitutionModifier", "characterHealIncreasePercent", "characterTotalSpeedModifier",
+        "characterAttackSpeedModifier", "characterAttackSpeedMaxModifier", "characterSpellCastSpeedModifier", "characterSpellCastSpeedMaxModifier",
+        "characterRunSpeedModifier", "characterRunSpeedMaxModifier", "characterDefensiveBlockRecoveryReduction", "characterEnergyAbsorptionPercent",
+        "characterDodgePercent", "characterDeflectProjectile", "characterManaLimitReserve", "characterManaLimitReserveModifier",
+    };
+
+    private static final String[] FLAT = {
+        "offensivePhysical",
+        "offensiveBonusPhysical", "offensivePierce", "offensiveFire", "offensiveCold", "offensiveLightning",
+        "offensivePoison", "offensiveLife", "offensiveAether", "offensiveChaos", "offensiveElemental",
+    };
+
+    private static final String[] SLOWFLAT = {
+        "offensiveSlowPhysical", "offensiveSlowBleeding", "offensiveSlowFire", "offensiveSlowCold",
+        "offensiveSlowLightning", "offensiveSlowPoison", "offensiveSlowLife", "offensiveSlowAether", "offensiveSlowChaos",
+        "offensiveSlowLifeLeach", "offensiveSlowManaLeach",
+    };
+
+    private static final String[] OFFREFLEX = {
+        "offensiveStun", "offensiveKnockdown", "offensiveSleep", "offensiveFreeze", "offensivePetrify",
+    };
+
+    private static final String[] OFFSLOW_FIELD = {
+        "offensiveSlowTotalSpeed", "offensiveSlowAttackSpeed", "offensiveSlowSpellCastSpeed",
+        "offensiveSlowRunSpeed", "offensiveSlowOffensiveAbility", "offensiveSlowDefensiveAbility",
+    };
+    private static final boolean[] OFFSLOW_SCALED = { true, true, true, true, false, false };
+
+    private static final String[] DMG = {
+        "offensiveTotalDamageModifier", "offensiveCritDamageModifier",
+        "offensivePhysicalModifier", "offensivePierceModifier", "offensiveFireModifier", "offensiveColdModifier", "offensiveLightningModifier",
+        "offensivePoisonModifier", "offensiveLifeModifier", "offensiveAetherModifier", "offensiveChaosModifier", "offensiveElementalModifier",
+        "offensiveSlowPhysicalModifier", "offensiveSlowPhysicalDurationModifier",
+        "offensiveSlowBleedingModifier", "offensiveSlowBleedingDurationModifier",
+        "offensiveSlowFireModifier", "offensiveSlowFireDurationModifier",
+        "offensiveSlowColdModifier", "offensiveSlowColdDurationModifier",
+        "offensiveSlowLightningModifier", "offensiveSlowLightningDurationModifier",
+        "offensiveSlowPoisonModifier", "offensiveSlowPoisonDurationModifier",
+        "offensiveSlowLifeModifier", "offensiveSlowLifeDurationModifier",
+        "offensiveSlowAetherModifier", "offensiveSlowChaosModifier",
+    };
+
+    private static final Set<String> MODIFIER_CHANCE_SPLIT_FIELDS = new HashSet<String>(Arrays.asList(
+        "offensivePhysicalModifier", "offensivePierceModifier", "offensiveFireModifier", "offensiveColdModifier",
+        "offensiveLightningModifier", "offensivePoisonModifier", "offensiveLifeModifier", "offensiveAetherModifier",
+        "offensiveChaosModifier", "offensiveElementalModifier"));
+
+    private static final String[] LEECH = { "offensiveLifeLeech" };
+
+    private static final String[] OFFREDUC = {
+        "offensivePhysicalReductionPercent", "offensiveElementalReductionPercent",
+        "offensiveTotalDamageReductionPercent", "offensiveTotalDamageReductionAbsolute",
+        "offensiveTotalResistanceReductionPercent", "offensiveTotalResistanceReductionAbsolute",
+        "offensivePhysicalResistanceReductionPercent", "offensivePhysicalResistanceReductionAbsolute",
+        "offensiveElementalResistanceReductionPercent", "offensiveElementalResistanceReductionAbsolute",
+    };
+
+    private static final String[] RETALFLAT = {
+        "retaliationPhysical", "retaliationPierce", "retaliationFire", "retaliationCold", "retaliationLightning",
+        "retaliationPoison", "retaliationLife", "retaliationAether", "retaliationChaos", "retaliationElemental",
+    };
+
+    private static final String[] RETALDUR = {
+        "retaliationSlowAttackSpeed", "retaliationSlowRunSpeed",
+        "retaliationSlowPhysical", "retaliationSlowPierce", "retaliationSlowFire", "retaliationSlowCold",
+        "retaliationSlowLightning", "retaliationSlowPoison", "retaliationSlowLife", "retaliationSlowAether",
+        "retaliationSlowChaos", "retaliationSlowBleeding",
+    };
+
+    private static final String[] RETALMOD = {
+        "retaliationTotalDamageModifier",
+        "retaliationPhysicalModifier", "retaliationPierceModifier", "retaliationFireModifier", "retaliationColdModifier",
+        "retaliationLightningModifier", "retaliationPoisonModifier", "retaliationLifeModifier", "retaliationAetherModifier",
+        "retaliationChaosModifier", "retaliationElementalModifier",
+    };
+
+    private static final String[] RETAL_DAMAGE_MULT_POST_DEF = { "retaliationDamageMultModifier" };
+
+    private static final String[] RETALREFLEX = { "retaliationStun", "retaliationFreeze", "retaliationConfusion" };
+
+    private static final String[] DEF = {
+        "defensiveBlockModifier", "defensiveBlockAmountModifier", "defensiveProtectionModifier",
+        "defensiveAbsorptionModifier",
+        "defensivePhysical", "defensivePierce", "defensiveFire", "defensiveCold", "defensiveLightning",
+        "defensivePoison", "defensiveLife", "defensiveAether", "defensiveChaos",
+        "defensiveElementalResistance", "defensiveBleeding",
+        "defensiveSlowLifeLeach", "defensiveSlowManaLeach",
+        "defensiveManaBurn", "defensiveAllResistance",
+        "defensivePhysicalModifier", "defensivePierceModifier", "defensiveFireModifier", "defensiveColdModifier",
+        "defensiveLightningModifier", "defensivePoisonModifier", "defensiveLifeModifier", "defensiveAetherModifier",
+        "defensiveChaosModifier", "defensiveElementalModifier", "defensiveBleedingModifier",
+        "defensiveSlowLifeLeachModifier", "defensiveSlowManaLeachModifier",
+        "defensivePhysicalDuration", "defensiveFireDuration", "defensiveColdDuration", "defensiveLightningDuration",
+        "defensivePoisonDuration", "defensiveLifeDuration", "defensiveAetherDuration", "defensiveChaosDuration",
+        "defensiveBleedingDuration", "defensiveSlowLifeLeachDuration", "defensiveSlowManaLeachDuration",
+        "defensivePhysicalDurationModifier", "defensiveFireDurationModifier", "defensiveColdDurationModifier",
+        "defensiveLightningDurationModifier", "defensivePoisonDurationModifier", "defensiveLifeDurationModifier",
+        "defensiveAetherDurationModifier", "defensiveChaosDurationModifier", "defensiveBleedingDurationModifier",
+        "defensiveSlowLifeLeachDurationModifier", "defensiveSlowManaLeachDurationModifier",
+        "defensiveDisruption", "defensiveStun", "defensiveStunModifier", "defensiveFreeze",
+        "defensiveTrap", "defensivePetrify", "defensiveSleep", "defensiveSleepModifier",
+        "defensiveKnockdown", "defensiveKnockdownModifier", "defensiveTaunt", "defensiveFear",
+        "defensiveConfusion", "defensiveConvert", "defensiveTotalSpeedResistance", "defensiveCrowdControl",
+        "defensiveReflect", "defensiveReflectModifier", "defensivePercentCurrentLife", "defensivePercentReflectionResistance",
+    };
+
+    private static final Set<String> BLOCK_FIXED = new HashSet<String>(Arrays.asList(
+        "defensiveBlock", "defensiveBlockChance", "blockAbsorption", "blockRecoveryTime"));
+
+    private static final String[] CONV = { "conversionPercentage", "conversionPercentage2" };
+
+    private static final String[] SKILL = {
+        "skillCooldownReduction", "skillManaCostReduction", "skillComboChargeSpendReduction",
+        "skillProjectileSpeedModifier", "skillCooldownReductionModifier", "skillManaCostReductionModifier",
+    };
+
+    private static final Set<String> SKILL_EARLY = new java.util.LinkedHashSet<String>(Arrays.asList(
+        "skillCooldownReduction", "skillManaCostReduction"));
+
+    private static final Set<String> NON_SCALING = new HashSet<String>(Arrays.asList(
+        "offensiveCritDamageModifier", "offensiveTotalDamageModifier"));
+
+    private static final Set<String> FIXED = new HashSet<String>(Arrays.asList(
+        "characterBaseAttackSpeed", "characterManaRegen", "characterConstitution", "characterAttackSpeed",
+        "characterSpellCastSpeed", "characterRunSpeed", "characterIncreasedExperience", "characterIncreasedGold",
+        "characterLightRadius", "characterGlobalReqReduction", "characterLevelReqReduction", "characterModifierPoints",
+        "defensiveProtection"));
+
+    private static final String[] STAT_PREFIXES = {
+        "offensive", "defensive", "retaliation", "character", "skill", "conversion", "blockAbsorption", "blockRecovery",
+    };
+
+    private static final String[] COSMETIC_PREFIXES = {
+        "augment", "modif", "item", "drop", "physics", "mesh", "bitmap", "baseTexture", "bumpTexture", "glowTexture", "shader",
+        "weaponTrail", "hitSound", "swipeSound", "blockSound", "attackEffect", "basicProjectile", "actor", "casts", "maxTransparency",
+        "outline", "scale", "templateName", "Class", "FileDescription", "levelRequirement", "itemLevel", "armorClassification",
+        "characterBaseAttackSpeedTag", "armorFemaleMesh", "armorMaleMesh", "decoration", "attributeScalePercent", "petBonusName",
+    };
+
+    static final List<OrderEntry> ORDER = buildOrder();
+    static final List<String> DRAW_ORDER_KEYS = buildDrawOrderKeys();
+    private static final Set<String> MODELED = new HashSet<String>(DRAW_ORDER_KEYS);
+
+    private static List<OrderEntry> buildOrder() {
+        List<OrderEntry> order = new ArrayList<OrderEntry>();
+        for (String f : CHAR) order.add(new OrderEntry(Kind.CHAR, f, false));
+        for (String f : FLAT) order.add(new OrderEntry(Kind.FLAT, f, true));
+        for (String f : SLOWFLAT) order.add(new OrderEntry(Kind.SLOWFLAT, f, true));
+        for (String f : DMG) order.add(new OrderEntry(Kind.DMG, f, !NON_SCALING.contains(f)));
+        for (String f : LEECH) order.add(new OrderEntry(Kind.LEECH, f, false));
+        for (String f : OFFREFLEX) order.add(new OrderEntry(Kind.OFFREFLEX, f, false));
+        for (int i = 0; i < OFFSLOW_FIELD.length; i++) order.add(new OrderEntry(Kind.OFFSLOW, OFFSLOW_FIELD[i], OFFSLOW_SCALED[i]));
+        for (String f : OFFREDUC) order.add(new OrderEntry(Kind.OFFREDUC, f, false));
+        for (String f : RETALFLAT) order.add(new OrderEntry(Kind.RETALFLAT, f, false));
+        for (String f : RETALDUR) order.add(new OrderEntry(Kind.RETALDUR, f, false));
+        for (String f : RETALMOD) order.add(new OrderEntry(Kind.RETALMOD, f, false));
+        for (String f : RETALREFLEX) order.add(new OrderEntry(Kind.RETALREFLEX, f, false));
+        for (String f : DEF) order.add(new OrderEntry(Kind.DEF, f, false));
+        for (String f : RETAL_DAMAGE_MULT_POST_DEF) order.add(new OrderEntry(Kind.RETALMOD, f, false));
+        for (String f : CONV) order.add(new OrderEntry(Kind.CONV, f, false));
+        for (String f : SKILL) order.add(new OrderEntry(Kind.SKILL, f, false));
+        return Collections.unmodifiableList(order);
+    }
+
+    private static List<String> buildDrawOrderKeys() {
+        List<String> keys = new ArrayList<String>();
+        for (OrderEntry e : ORDER) {
+            switch (e.kind) {
+                case FLAT:
+                case RETALFLAT:
+                case SLOWFLAT:
+                    keys.add(e.field + "Min");
+                    keys.add(e.field + "Max");
+                    break;
+                case RETALDUR:
+                    keys.add(e.field + "Min");
+                    keys.add(e.field + "DurationMin");
+                    keys.add(e.field + "Chance");
+                    break;
+                case RETALREFLEX:
+                case OFFREFLEX:
+                    keys.add(e.field + "Min");
+                    keys.add(e.field + "Chance");
+                    break;
+                case OFFSLOW:
+                    keys.add(e.field + "Min");
+                    keys.add(e.field + "DurationMin");
+                    keys.add(e.field + "Chance");
+                    break;
+                case LEECH:
+                    keys.add(e.field + "Min");
+                    break;
+                case OFFREDUC:
+                    keys.add(e.field + "Min");
+                    keys.add(e.field + "DurationMin");
+                    break;
+                default:
+                    keys.add(e.field);
+                    break;
+            }
+        }
+        return Collections.unmodifiableList(keys);
+    }
+
+    private static boolean isFixed(String f) {
+        if (FIXED.contains(f)) return true;
+        if (f.startsWith("character") && f.endsWith("ReqReduction")) return true;
+        if (f.startsWith("offensiveBase") && (f.endsWith("Min") || f.endsWith("Max"))) return true;
+        if (BLOCK_FIXED.contains(f)) return true;
+        if (f.startsWith("offensiveSlow") && f.endsWith("DurationMin")) return true;
+        if (f.startsWith("offensive") && f.endsWith("RatioMin")) return true;
+        if (f.endsWith("Chance") && !f.endsWith("GlobalChance")
+                && (f.startsWith("offensive") || f.startsWith("retaliation") || f.startsWith("skill"))) return true;
+        if (f.equals("offensiveGlobalChance") || f.equals("retaliationGlobalChance")) return true;
+        if ((f.startsWith("offensive") || f.startsWith("retaliation")) && f.endsWith("Global")) return true;
+        return false;
+    }
+
+    private static boolean startsWithAny(String f, String[] prefixes) {
+        for (String p : prefixes) {
+            if (f.startsWith(p)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isConcerning(String f) {
+        if (startsWithAny(f, COSMETIC_PREFIXES)) return false;
+        if (MODELED.contains(f) || isFixed(f)) return false;
+        if (f.startsWith("conversion")) return false;
+        return startsWithAny(f, STAT_PREFIXES);
+    }
+
+    private static double trunc(double x) {
+        return (double) (long) x;
+    }
+
+    private static double roundAway(double x) {
+        return x < 0 ? -Math.round(-x) : Math.round(x);
+    }
+
+    private static boolean has(Map<String, Double> m, String f) {
+        return m.containsKey(f);
+    }
+
+    private static double get(Map<String, Double> m, String f) {
+        Double v = m.get(f);
+        return v == null ? 0.0 : v;
+    }
+
+    /**
+     * Computes the rolled stats from the parsed base/prefix/suffix value+text maps and seed.
+     * A null prefix/suffix map means the item has no such affix.
+     */
+    public static Result compute(Map<String, Double> values, Map<String, String> text, long seed,
+                                 Map<String, Double> pValues, Map<String, String> pText,
+                                 Map<String, Double> sValues, Map<String, String> sText) {
+        final boolean hasPrefix = pValues != null;
+        final boolean hasSuffix = sValues != null;
+        if (pValues == null) { pValues = new HashMap<String, Double>(); pText = new HashMap<String, String>(); }
+        if (sValues == null) { sValues = new HashMap<String, Double>(); sText = new HashMap<String, String>(); }
+
+        final double pfxPct = get(pValues, "lootRandomizerJitter");
+        final double sfxPct = get(sValues, "lootRandomizerJitter");
+        final double affixScaleAdd = get(pValues, "lootRandomizerScale") + get(sValues, "lootRandomizerScale");
+        final double sp = get(values, "attributeScalePercent") + affixScaleAdd;
+
+        final MinstdRandom rng = new MinstdRandom(seed);
+        final Map<String, Double> result = new HashMap<String, Double>();
+        final List<String> affixPairFields = new ArrayList<String>();
+        final List<ProcLine> procLines = new ArrayList<ProcLine>();
+        final Set<String> handledDur = new HashSet<String>();
+
+        final boolean isOffhand = "WeaponArmor_Offhand".equals(text.get("Class"));
+
+        boolean pfxHasSkill = false, sfxHasSkill = false;
+        for (String f : SKILL_EARLY) {
+            if (hasPrefix && pValues.containsKey(f)) pfxHasSkill = true;
+            if (hasSuffix && sValues.containsKey(f)) sfxHasSkill = true;
+        }
+        final boolean[] skillEarlyDone = { !(pfxHasSkill || sfxHasSkill) };
+        final Map<String, Double> skillEarly = new HashMap<String, Double>();
+
+        // Local draw-early routine (Java 8 has no nested functions; inlined via a helper class).
+        SkillEarlyDrawer earlyDrawer = new SkillEarlyDrawer(skillEarlyDone, skillEarly, pfxHasSkill,
+                sfxHasSkill, pValues, sValues, pfxPct, sfxPct, rng);
+
+        for (OrderEntry e : ORDER) {
+            switch (e.kind) {
+                case FLAT: {
+                    if (e.field.equals("offensivePhysical")) {
+                        String cls = text.get("Class");
+                        if (cls != null && cls.startsWith("Weapon")) break;
+                    }
+                    String minF = e.field + "Min", maxF = e.field + "Max", chF = e.field + "Chance";
+                    if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
+                            || has(sValues, minF) || has(sValues, maxF))) break;
+                    earlyDrawer.draw();
+                    double[] acc = { 0.0, 0.0 }; // fMin, fSpread
+                    boolean anyDrawn = false;
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
+                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix };
+                    boolean[] isBase = { true, false, false };
+                    for (int i = 0; i < 3; i++) {
+                        if (!active[i]) continue;
+                        Map<String, Double> src = srcs[i];
+                        if (!has(src, minF) && !has(src, maxF)) continue;
+                        if (!isBase[i] && isOffhand) continue;
+                        double mn = get(src, minF), mx = get(src, maxF);
+                        double jMn = Jitter.charJitter(mn, pcts[i], rng);
+                        double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
+                        if ((hasPrefix || hasSuffix) && has(src, chF)) {
+                            double sMin = Jitter.applyScale(jMn, sp);
+                            double sMax = trunc(sMin + jSpread);
+                            sMin = trunc(sMin);
+                            procLines.add(new ProcLine(e.field, sMin, sMax == sMin ? null : sMax, null, src.get(chF)));
+                            continue;
+                        }
+                        anyDrawn = true;
+                        acc[0] += jMn;
+                        acc[1] += jSpread;
+                    }
+                    if (!anyDrawn) break;
+                    double fMin = Jitter.applyScale(acc[0], sp);
+                    result.put(minF, trunc(fMin));
+                    result.put(maxF, trunc(fMin + acc[1]));
+                    break;
+                }
+                case SLOWFLAT: {
+                    if (isOffhand) break;
+                    String minF = e.field + "Min", maxF = e.field + "Max", durF = e.field + "DurationMin", chF = e.field + "Chance";
+                    if (has(values, minF) && !has(values, durF)) break;
+                    if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
+                            || has(sValues, minF) || has(sValues, maxF))) break;
+                    earlyDrawer.draw();
+                    double[] acc = { 0.0, 0.0 };
+                    boolean anyDrawn = false;
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
+                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix };
+                    for (int i = 0; i < 3; i++) {
+                        if (!active[i]) continue;
+                        Map<String, Double> src = srcs[i];
+                        if (!has(src, minF) && !has(src, maxF)) continue;
+                        double mn = get(src, minF), mx = get(src, maxF);
+                        double jMn = Jitter.charJitter(mn, pcts[i], rng);
+                        double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
+                        if ((hasPrefix || hasSuffix) && has(src, chF)) {
+                            double sMin = Jitter.applyScale(jMn, sp);
+                            double sMax = trunc(sMin + jSpread);
+                            sMin = trunc(sMin);
+                            Double srcDur = has(src, durF) ? src.get(durF) : null;
+                            procLines.add(new ProcLine(e.field, sMin, sMax == sMin ? null : sMax, srcDur, src.get(chF)));
+                            continue;
+                        }
+                        anyDrawn = true;
+                        acc[0] += jMn;
+                        acc[1] += jSpread;
+                    }
+                    if (!anyDrawn) break;
+                    double fMin = Jitter.applyScale(acc[0], sp);
+                    result.put(minF, trunc(fMin));
+                    result.put(maxF, trunc(fMin + acc[1]));
+                    break;
+                }
+                case RETALFLAT: {
+                    String minF = e.field + "Min", maxF = e.field + "Max";
+                    if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
+                            || has(sValues, minF) || has(sValues, maxF))) break;
+                    earlyDrawer.draw();
+                    double rMin = 0.0, rSpread = 0.0;
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
+                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix };
+                    for (int i = 0; i < 3; i++) {
+                        if (!active[i]) continue;
+                        Map<String, Double> src = srcs[i];
+                        if (!has(src, minF) && !has(src, maxF)) continue;
+                        double mn = get(src, minF), mx = get(src, maxF);
+                        rMin += Jitter.charJitter(mn, pcts[i], rng);
+                        rSpread += Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
+                    }
+                    result.put(minF, trunc(rMin));
+                    result.put(maxF, trunc(rMin + rSpread));
+                    break;
+                }
+                case RETALDUR:
+                case RETALREFLEX:
+                case OFFREFLEX: {
+                    String minF = e.field + "Min";
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    earlyDrawer.draw();
+                    double tot = 0.0;
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
+                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    result.put(minF, roundAway(tot));
+                    String[] comps = e.kind == Kind.RETALDUR ? new String[] { "DurationMin", "Chance" } : new String[] { "Chance" };
+                    for (String comp : comps) {
+                        String cf = e.field + comp;
+                        if (has(values, cf)) result.put(cf, get(values, cf));
+                        else if (has(pValues, cf)) result.put(cf, get(pValues, cf));
+                        else if (has(sValues, cf)) result.put(cf, get(sValues, cf));
+                    }
+                    break;
+                }
+                case CONV: {
+                    String sfx = e.field.endsWith("2") ? "2" : "";
+                    String inKey = "conversionInType" + sfx, outKey = "conversionOutType" + sfx;
+                    Map<String, Double> acc = new LinkedHashMap<String, Double>();
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
+                    Map<String, String>[] texts = asTextArray(text, pText, sText);
+                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix };
+                    String firstKey = null;
+                    int distinct = 0;
+                    for (int i = 0; i < 3; i++) {
+                        if (!active[i]) continue;
+                        double v = get(srcs[i], e.field);
+                        String inType = texts[i].get(inKey);
+                        String outType = texts[i].get(outKey);
+                        if (inType == null || inType.isEmpty() || v == 0.0) continue;
+                        earlyDrawer.draw();
+                        String key = inType + " " + (outType == null ? "" : outType);
+                        if (!acc.containsKey(key)) { distinct++; if (firstKey == null) firstKey = key; }
+                        acc.put(key, (acc.containsKey(key) ? acc.get(key) : 0.0) + Jitter.conversion(v, pcts[i], rng));
+                    }
+                    if (firstKey == null) break;
+                    result.put(e.field, acc.get(firstKey));
+                    if (distinct > 1) affixPairFields.add(e.field + " (multiple distinct conversion type pairs)");
+                    break;
+                }
+                case LEECH: {
+                    String minF = e.field + "Min";
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    earlyDrawer.draw();
+                    double tot = 0.0;
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
+                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    result.put(minF, tot);
+                    break;
+                }
+                case OFFSLOW: {
+                    String minF = e.field + "Min";
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    earlyDrawer.draw();
+                    double tot = 0.0;
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
+                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    result.put(minF, e.scales ? Jitter.applyScale(tot, sp) : roundAway(tot));
+                    for (String comp : new String[] { "DurationMin", "Chance" }) {
+                        String cf = e.field + comp;
+                        if (has(values, cf)) result.put(cf, get(values, cf));
+                        else if (has(pValues, cf)) result.put(cf, get(pValues, cf));
+                        else if (has(sValues, cf)) result.put(cf, get(sValues, cf));
+                    }
+                    break;
+                }
+                case OFFREDUC: {
+                    String minF = e.field + "Min", durF = e.field + "DurationMin";
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    earlyDrawer.draw();
+                    double tot = 0.0;
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
+                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    result.put(minF, tot);
+                    if (has(values, durF)) result.put(durF, get(values, durF));
+                    else if (has(pValues, durF)) result.put(durF, get(pValues, durF));
+                    else if (has(sValues, durF)) result.put(durF, get(sValues, durF));
+                    break;
+                }
+                default: {
+                    String f = e.field;
+                    if (!(has(values, f) || has(pValues, f) || has(sValues, f))) break;
+                    if (e.kind != Kind.CHAR) earlyDrawer.draw();
+                    double pv = get(pValues, f), sv = get(sValues, f), bv = get(values, f);
+                    if (e.kind == Kind.DMG && handledDur.contains(f)) break;
+                    if (e.kind == Kind.DMG && f.startsWith("offensiveSlow") && f.endsWith("Modifier") && !f.endsWith("DurationModifier")) {
+                        String durF = f.substring(0, f.length() - "Modifier".length()) + "DurationModifier";
+                        if (has(values, durF) || has(pValues, durF) || has(sValues, durF)) {
+                            double vTot = 0.0, dTot = 0.0;
+                            Map<String, Double>[] srcs = asArray(values, pValues, sValues);
+                            double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                            boolean[] active = { true, hasPrefix, hasSuffix };
+                            for (int i = 0; i < 3; i++) {
+                                if (!active[i]) continue;
+                                vTot += Jitter.charJitter(get(srcs[i], f), pcts[i], rng);
+                                dTot += Jitter.charJitter(get(srcs[i], durF), pcts[i], rng);
+                            }
+                            result.put(f, e.scales ? Jitter.applyScale(vTot, sp) : vTot);
+                            result.put(durF, Jitter.applyScale(dTot, sp));
+                            handledDur.add(durF);
+                            break;
+                        }
+                    }
+                    double pj, sj, bj;
+                    if (e.kind == Kind.SKILL) {
+                        boolean early = SKILL_EARLY.contains(f) && (pfxHasSkill || sfxHasSkill);
+                        if (early) {
+                            bj = Jitter.skillJitter(bv, BASE_JITTER_PERCENT, rng);
+                            result.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0) + bj);
+                            break;
+                        }
+                        pj = hasPrefix ? Jitter.skillJitter(pv, pfxPct, rng) : 0.0;
+                        sj = hasSuffix ? Jitter.skillJitter(sv, sfxPct, rng) : 0.0;
+                        bj = Jitter.skillJitter(bv, BASE_JITTER_PERCENT, rng);
+                    } else if (e.kind == Kind.DMG || e.kind == Kind.DEF) {
+                        bj = Jitter.charJitter(bv, BASE_JITTER_PERCENT, rng);
+                        pj = hasPrefix ? Jitter.charJitter(pv, pfxPct, rng) : 0.0;
+                        sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;
+                    } else {
+                        pj = hasPrefix ? Jitter.charJitter(pv, pfxPct, rng) : 0.0;
+                        sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;
+                        bj = Jitter.charJitter(bv, BASE_JITTER_PERCENT, rng);
+                    }
+                    if (MODIFIER_CHANCE_SPLIT_FIELDS.contains(f) && (hasPrefix || hasSuffix)) {
+                        String chF = f + "Chance";
+                        double tot = 0.0;
+                        boolean any = false;
+                        Map<String, Double>[] srcs = asArray(values, pValues, sValues);
+                        double[] js = { bj, pj, sj };
+                        for (int i = 0; i < 3; i++) {
+                            Map<String, Double> src = srcs[i];
+                            if (!has(src, f)) continue;
+                            if (has(src, chF) && get(src, chF) > 0) {
+                                procLines.add(new ProcLine(f, e.scales ? Jitter.applyScale(js[i], sp) : js[i], null, null, src.get(chF)));
+                            } else {
+                                any = true;
+                                tot += js[i];
+                            }
+                        }
+                        if (any) result.put(f, e.scales ? Jitter.applyScale(tot, sp) : tot);
+                        break;
+                    }
+                    double total = pj + sj + bj;
+                    result.put(f, e.scales ? Jitter.applyScale(total, sp) : total);
+                    break;
+                }
+            }
+        }
+
+        List<String> unmodeled = new ArrayList<String>();
+        Set<String> allFields = new HashSet<String>(values.keySet());
+        allFields.addAll(pValues.keySet());
+        allFields.addAll(sValues.keySet());
+        for (String field : allFields) {
+            if (result.containsKey(field)) continue;
+            if (isFixed(field) && startsWithAny(field, STAT_PREFIXES)) {
+                if (has(values, field)) result.put(field, get(values, field));
+                else if (has(pValues, field)) result.put(field, get(pValues, field));
+                else if (has(sValues, field)) result.put(field, get(sValues, field));
+            } else if (isConcerning(field)) {
+                unmodeled.add(field);
+            }
+        }
+        for (String f : affixPairFields) unmodeled.add(f + " [affix pair field, not modeled]");
+        Collections.sort(unmodeled);
+
+        return new Result(result, unmodeled, procLines);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Double>[] asArray(Map<String, Double> a, Map<String, Double> b, Map<String, Double> c) {
+        return new Map[] { a, b, c };
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String>[] asTextArray(Map<String, String> a, Map<String, String> b, Map<String, String> c) {
+        return new Map[] { a, b, c };
+    }
+
+    /** Encapsulates the deferred "affix skill fields draw early" step so it can fire once, lazily. */
+    private static final class SkillEarlyDrawer {
+        private final boolean[] done;
+        private final Map<String, Double> skillEarly;
+        private final boolean pfxHasSkill, sfxHasSkill;
+        private final Map<String, Double> pValues, sValues;
+        private final double pfxPct, sfxPct;
+        private final MinstdRandom rng;
+
+        SkillEarlyDrawer(boolean[] done, Map<String, Double> skillEarly, boolean pfxHasSkill, boolean sfxHasSkill,
+                         Map<String, Double> pValues, Map<String, Double> sValues, double pfxPct, double sfxPct, MinstdRandom rng) {
+            this.done = done;
+            this.skillEarly = skillEarly;
+            this.pfxHasSkill = pfxHasSkill;
+            this.sfxHasSkill = sfxHasSkill;
+            this.pValues = pValues;
+            this.sValues = sValues;
+            this.pfxPct = pfxPct;
+            this.sfxPct = sfxPct;
+            this.rng = rng;
+        }
+
+        void draw() {
+            if (done[0]) return;
+            done[0] = true;
+            if (pfxHasSkill) {
+                for (String f : SKILL_EARLY) {
+                    if (pValues.containsKey(f)) {
+                        skillEarly.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0)
+                                + Jitter.skillJitter(pValues.get(f), pfxPct, rng));
+                    }
+                }
+            }
+            if (sfxHasSkill) {
+                for (String f : SKILL_EARLY) {
+                    if (sValues.containsKey(f)) {
+                        skillEarly.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0)
+                                + Jitter.skillJitter(sValues.get(f), sfxPct, rng));
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>GrimDawnItemStats</AssemblyName>
+    <RootNamespace>GrimDawnItemStats</RootNamespace>
+    <Description>Computes Grim Dawn item stats from (item fields + seed) by replaying the game's MINSTD RNG.</Description>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,9 @@
+{
+  "name": "grim-dawn-item-stats",
+  "version": "1.0.0",
+  "description": "Computes Grim Dawn item stats from (item fields + seed) by replaying the game's MINSTD RNG.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": "./src/index.js",
+  "license": "MIT"
+}

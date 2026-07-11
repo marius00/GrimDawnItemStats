@@ -167,11 +167,12 @@ public static class ItemStatEngine
     // RetalMod. {field}DurationMin is fixed (0 draws, echoed base).
     private static readonly string[] RetalDur =
     {
-        "retaliationSlowAttackSpeed", "retaliationSlowRunSpeed",
         "retaliationSlowPhysical", "retaliationSlowPierce", "retaliationSlowFire", "retaliationSlowCold",
         "retaliationSlowLightning", "retaliationSlowPoison", "retaliationSlowLife", "retaliationSlowAether",
         "retaliationSlowChaos", "retaliationSlowBleeding",
     };
+
+    private static readonly string[] RetalDurPct = { "retaliationSlowAttackSpeed", "retaliationSlowRunSpeed" };
 
     // Retaliation %-modifiers, drawn right after the RetalDur block. retaliationDamageMultModifier
     // is the one exception: it draws AFTER the Defense store (see RetalDamageMultPostDef).
@@ -274,6 +275,7 @@ public static class ItemStatEngine
         foreach (var f in RetalFlat) order.Add(new(Kind.RetalFlat, f, false));
         foreach (var f in RetalDur) order.Add(new(Kind.RetalDur, f, false));
         foreach (var f in RetalMod) order.Add(new(Kind.RetalMod, f, false));
+        foreach (var f in RetalDurPct) order.Add(new(Kind.RetalDur, f, false));
         foreach (var f in RetalReflex) order.Add(new(Kind.RetalReflex, f, false));
         foreach (var f in Def) order.Add(new(Kind.Def, f, false));
         foreach (var f in RetalDamageMultPostDef) order.Add(new(Kind.RetalMod, f, false));
@@ -619,7 +621,8 @@ public static class ItemStatEngine
                     if (values.TryGetValue(minF, out var bmn)) tot += Jitter.Char(bmn, BaseJitterPercent, rng);
                     if (hasPrefix && pValues.TryGetValue(minF, out var pmn)) tot += Jitter.Char(pmn, pfxPct, rng);
                     if (hasSuffix && sValues.TryGetValue(minF, out var smn)) tot += Jitter.Char(smn, sfxPct, rng);
-                    result[minF] = Math.Round(tot, MidpointRounding.AwayFromZero);
+
+                    result[minF] = e.Kind == Kind.RetalReflex ? tot : Math.Round(tot, MidpointRounding.AwayFromZero);
                     foreach (var comp in e.Kind == Kind.RetalDur ? new[] { "DurationMin", "Chance" } : new[] { "Chance" })
                     {
                         string cf = e.Field + comp;

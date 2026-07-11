@@ -139,11 +139,13 @@ public final class ItemStatEngine {
     };
 
     private static final String[] RETALDUR = {
-        "retaliationSlowAttackSpeed", "retaliationSlowRunSpeed",
         "retaliationSlowPhysical", "retaliationSlowPierce", "retaliationSlowFire", "retaliationSlowCold",
         "retaliationSlowLightning", "retaliationSlowPoison", "retaliationSlowLife", "retaliationSlowAether",
         "retaliationSlowChaos", "retaliationSlowBleeding",
     };
+
+
+    private static final String[] RETALDUR_PCT = { "retaliationSlowAttackSpeed", "retaliationSlowRunSpeed" };
 
     private static final String[] RETALMOD = {
         "retaliationTotalDamageModifier",
@@ -232,6 +234,7 @@ public final class ItemStatEngine {
         for (String f : RETALFLAT) order.add(new OrderEntry(Kind.RETALFLAT, f, false));
         for (String f : RETALDUR) order.add(new OrderEntry(Kind.RETALDUR, f, false));
         for (String f : RETALMOD) order.add(new OrderEntry(Kind.RETALMOD, f, false));
+        for (String f : RETALDUR_PCT) order.add(new OrderEntry(Kind.RETALDUR, f, false));
         for (String f : RETALREFLEX) order.add(new OrderEntry(Kind.RETALREFLEX, f, false));
         for (String f : DEF) order.add(new OrderEntry(Kind.DEF, f, false));
         for (String f : RETAL_DAMAGE_MULT_POST_DEF) order.add(new OrderEntry(Kind.RETALMOD, f, false));
@@ -472,7 +475,8 @@ public final class ItemStatEngine {
                     if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
-                    result.put(minF, roundAway(tot));
+
+                    result.put(minF, e.kind == Kind.RETALREFLEX ? tot : roundAway(tot));
                     String[] comps = e.kind == Kind.RETALDUR ? new String[] { "DurationMin", "Chance" } : new String[] { "Chance" };
                     for (String comp : comps) {
                         String cf = e.field + comp;

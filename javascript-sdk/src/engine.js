@@ -87,11 +87,13 @@ const RETALFLAT = [
 ];
 
 const RETALDUR = [
-  'retaliationSlowAttackSpeed', 'retaliationSlowRunSpeed',
   'retaliationSlowPhysical', 'retaliationSlowPierce', 'retaliationSlowFire', 'retaliationSlowCold',
   'retaliationSlowLightning', 'retaliationSlowPoison', 'retaliationSlowLife', 'retaliationSlowAether',
   'retaliationSlowChaos', 'retaliationSlowBleeding',
 ];
+
+
+const RETALDUR_PCT = ['retaliationSlowAttackSpeed', 'retaliationSlowRunSpeed'];
 
 const RETALMOD = [
   'retaliationTotalDamageModifier',
@@ -179,6 +181,7 @@ function buildOrder() {
   for (const f of RETALFLAT) order.push({ kind: 'RetalFlat', field: f, scales: false });
   for (const f of RETALDUR) order.push({ kind: 'RetalDur', field: f, scales: false });
   for (const f of RETALMOD) order.push({ kind: 'RetalMod', field: f, scales: false });
+  for (const f of RETALDUR_PCT) order.push({ kind: 'RetalDur', field: f, scales: false });
   for (const f of RETALREFLEX) order.push({ kind: 'RetalReflex', field: f, scales: false });
   for (const f of DEF) order.push({ kind: 'Def', field: f, scales: false });
   for (const f of RETAL_DAMAGE_MULT_POST_DEF) order.push({ kind: 'RetalMod', field: f, scales: false });
@@ -395,7 +398,8 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
         if (has(values, minF)) tot += jitterChar(values[minF], BASE_JITTER_PERCENT, rng);
         if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
         if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
-        result[minF] = roundAway(tot);
+
+        result[minF] = e.kind === 'RetalReflex' ? tot : roundAway(tot);
         const comps = e.kind === 'RetalDur' ? ['DurationMin', 'Chance'] : ['Chance'];
         for (const comp of comps) {
           const cf = e.field + comp;

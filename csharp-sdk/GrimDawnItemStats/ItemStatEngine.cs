@@ -775,7 +775,7 @@ public static class ItemStatEngine
                         sj = hasSuffix ? Jitter.Skill(sv, sfxPct, rng) : 0.0;
                         bj = Jitter.Skill(bv, BaseJitterPercent, rng);
                     }
-                    else if (e.Kind is Kind.Dmg or Kind.Def)
+                    else if (e.Kind is Kind.Dmg or Kind.Def or Kind.RetalMod)
                     {
                         bj = Jitter.Char(bv, BaseJitterPercent, rng);
                         pj = hasPrefix ? Jitter.Char(pv, pfxPct, rng) : 0.0;

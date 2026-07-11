@@ -513,7 +513,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
           pj = hasPrefix ? jitterSkill(pv, pfxPct, rng) : 0.0;
           sj = hasSuffix ? jitterSkill(sv, sfxPct, rng) : 0.0;
           bj = jitterSkill(bv, BASE_JITTER_PERCENT, rng);
-        } else if (e.kind === 'Dmg' || e.kind === 'Def') {
+        } else if (e.kind === 'Dmg' || e.kind === 'Def' || e.kind === 'RetalMod') {
           bj = jitterChar(bv, BASE_JITTER_PERCENT, rng);
           pj = hasPrefix ? jitterChar(pv, pfxPct, rng) : 0.0;
           sj = hasSuffix ? jitterChar(sv, sfxPct, rng) : 0.0;

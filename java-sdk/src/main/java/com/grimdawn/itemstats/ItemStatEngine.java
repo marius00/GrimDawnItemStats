@@ -589,7 +589,10 @@ public final class ItemStatEngine {
                         pj = hasPrefix ? Jitter.skillJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.skillJitter(sv, sfxPct, rng) : 0.0;
                         bj = Jitter.skillJitter(bv, BASE_JITTER_PERCENT, rng);
-                    } else if (e.kind == Kind.DMG || e.kind == Kind.DEF) {
+                    } else if (e.kind == Kind.DMG || e.kind == Kind.DEF || e.kind == Kind.RETALMOD) {
+                        // DMG, DEF AND RETALMOD draw base FIRST, then prefix, then suffix (the
+                        // retaliation store is base-first: base loaded/jittered before affixes, then
+                        // merged by summing). Only matters when 2+ sources carry the same field.
                         bj = Jitter.charJitter(bv, BASE_JITTER_PERCENT, rng);
                         pj = hasPrefix ? Jitter.charJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;

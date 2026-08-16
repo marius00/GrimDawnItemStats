@@ -41,7 +41,26 @@ foreach (var s in stats)
 order. It is a list, not a dictionary, so the sequence is preserved and the occasional repeated
 "chance of" proc line is not lost.
 
+## Pet bonuses
+
+An item's base record, prefix and suffix can each carry a `petBonusName` field naming a pet bonus
+record. Those roll the "Bonus to All Pets" block, on their **own** stream primed with the same item
+seed — independent of the item's own stats — and several sources are summed per field.
+
+```csharp
+IReadOnlyList<Calculator.StatEntry> petStats = Calculator.CalculatePetBonus(
+    basePetStats,    // fields of the record named by baseStats["petBonusName"], or null
+    prefixPetStats,  // ... by prefix["petBonusName"], or null
+    prefix,          // the affix record itself: its lootRandomizerJitter is the jitter used
+    suffixPetStats: null,
+    suffix: null,
+    seed: 63768175);
+```
+
+Field names may keep the `pet` prefix the game database stores them under
+(`petoffensiveTotalDamageModifier`); they are normalized for you.
+
 ## Notes
 
-- `seed` is the item's unsigned 32-bit seed.
+- `seed` is the item's unsigned 32-bit seed. Seeds at or above 2^31 are valid and handled.
 - Only prefix/suffix affixes are modeled (no components, augments, or set bonuses).

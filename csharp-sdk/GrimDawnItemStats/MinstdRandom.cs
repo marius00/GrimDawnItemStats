@@ -22,7 +22,23 @@ public sealed class MinstdRandom
     /// <summary>Seeds the stream and performs the single priming iteration the game does.</summary>
     public MinstdRandom(uint seed)
     {
-        _state = Step(unchecked((int)seed));
+        _state = StepFromSeed(seed);
+    }
+
+    /// <summary>
+    /// The priming iteration, done on the seed as an UNSIGNED 32-bit value — seeds at or above
+    /// 2^31 do occur, and the game divides them unsigned. Below 2^31 this is identical to a plain
+    /// <see cref="Step"/>. Every intermediate still fits in Int32: lo &lt; Q so A*lo ≤
+    /// 2,147,272,004, and hi ≤ 33,614 so R*hi ≤ 95,329,304.
+    /// </summary>
+    private static int StepFromSeed(uint seed)
+    {
+        int hi = (int)(seed / Q);
+        int lo = (int)(seed % Q);
+        int result = A * lo - R * hi;
+        if (result < 0)
+            result += M;
+        return result;
     }
 
     /// <summary>The current internal state (after priming / last draw). Exposed for testing.</summary>

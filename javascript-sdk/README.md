@@ -38,7 +38,31 @@ for (const s of stats) console.log(`${s.field} = ${s.value}`);
 draw order. It is an array, not an object, so the sequence is preserved and the occasional repeated
 "chance of" proc line is not lost.
 
+## Pet bonuses
+
+An item's base record, prefix and suffix can each carry a `petBonusName` field naming a pet bonus
+record. Those roll the "Bonus to All Pets" block, on their **own** stream primed with the same item
+seed — independent of the item's own stats — and several sources are summed per field.
+
+```js
+import { calculatePetBonus } from './src/index.js';
+
+const petStats = calculatePetBonus(
+  {
+    base: basePetRecord,     // fields of the record named by baseStats.petBonusName, or null
+    prefix: prefixPetRecord, // ... by prefix.petBonusName, or null
+    suffix: null,
+  },
+  prefix,   // the affix records themselves: their lootRandomizerJitter is the jitter used
+  suffix,
+  63768175,
+);
+```
+
+Field names may keep the `pet` prefix the game database stores them under
+(`petoffensiveTotalDamageModifier`); they are normalized for you.
+
 ## Notes
 
-- `seed` is the item's unsigned 32-bit seed.
+- `seed` is the item's unsigned 32-bit seed. Seeds at or above 2^31 are valid and handled.
 - Only prefix/suffix affixes are modeled (no components, augments, or set bonuses).

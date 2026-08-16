@@ -85,6 +85,80 @@ public final class Calculator {
         return entries;
     }
 
+    /**
+     * Rolls the item's "Bonus to All Pets" block.
+     *
+     * <p>An item's base record, prefix and suffix can each carry a {@code petBonusName} field
+     * naming a pet bonus record; pass the stat map of each record that has one. Every source rolls
+     * from its own stream primed with the ITEM seed, so the pet block is independent of the item's
+     * own stats, and contributions from several sources are summed per field.
+     *
+     * @param basePetStats   fields of the record named by the BASE record's {@code petBonusName},
+     *                       or {@code null}
+     * @param prefixPetStats fields of the record named by the PREFIX's {@code petBonusName}, or
+     *                       {@code null}
+     * @param prefix         the prefix affix record's own fields; its {@code lootRandomizerJitter}
+     *                       is the jitter for {@code prefixPetStats}
+     * @param suffixPetStats fields of the record named by the SUFFIX's {@code petBonusName}, or
+     *                       {@code null}
+     * @param suffix         the suffix affix record's own fields; its {@code lootRandomizerJitter}
+     *                       is the jitter for {@code suffixPetStats}
+     * @param seed           the item's seed
+     * @return the rolled pet stats in draw order; empty when the item has no pet bonus
+     */
+    public static List<StatEntry> calculatePetBonus(Map<String, String> basePetStats,
+                                                    Map<String, String> prefixPetStats, Map<String, String> prefix,
+                                                    Map<String, String> suffixPetStats, Map<String, String> suffix,
+                                                    long seed) {
+        List<ItemStatEngine.PetBonusSource> sources = new ArrayList<ItemStatEngine.PetBonusSource>();
+        if (basePetStats != null) {
+            Parsed pet = parse(basePetStats);
+            sources.add(new ItemStatEngine.PetBonusSource(pet.values, pet.text, BASE_RECORD_JITTER_PERCENT));
+        }
+        if (prefixPetStats != null) {
+            Parsed pet = parse(prefixPetStats);
+            sources.add(new ItemStatEngine.PetBonusSource(pet.values, pet.text, affixJitter(prefix)));
+        }
+        if (suffixPetStats != null) {
+            Parsed pet = parse(suffixPetStats);
+            sources.add(new ItemStatEngine.PetBonusSource(pet.values, pet.text, affixJitter(suffix)));
+        }
+        if (sources.isEmpty()) {
+            return new ArrayList<StatEntry>();
+        }
+
+        ItemStatEngine.Result r = ItemStatEngine.computePetBonus(sources, seed);
+
+        List<StatEntry> entries = new ArrayList<StatEntry>();
+        Set<String> emitted = new HashSet<String>();
+        for (String key : ItemStatEngine.DRAW_ORDER_KEYS) {
+            if (r.stats.containsKey(key) && emitted.add(key)) {
+                entries.add(new StatEntry(key, r.stats.get(key)));
+            }
+        }
+        for (Map.Entry<String, Double> kv : r.stats.entrySet()) {
+            if (emitted.add(kv.getKey())) {
+                entries.add(new StatEntry(kv.getKey(), kv.getValue()));
+            }
+        }
+        return entries;
+    }
+
+    /** The jitter percent an item's own base record rolls at. */
+    private static final double BASE_RECORD_JITTER_PERCENT = 20.0;
+
+    /**
+     * An affix rolls its contributions at its own {@code lootRandomizerJitter}; a record without
+     * that field does not jitter at all (fixed value, no draw).
+     */
+    private static double affixJitter(Map<String, String> affix) {
+        if (affix == null) {
+            return 0.0;
+        }
+        Double pct = tryParse(affix.get("lootRandomizerJitter"));
+        return pct == null ? 0.0 : pct.doubleValue();
+    }
+
     private static final class Parsed {
         final Map<String, Double> values = new HashMap<String, Double>();
         final Map<String, String> text = new HashMap<String, String>();

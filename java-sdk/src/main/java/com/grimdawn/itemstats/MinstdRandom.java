@@ -18,7 +18,23 @@ public final class MinstdRandom {
 
     /** Seeds the stream and performs the single priming iteration the game does. */
     public MinstdRandom(long seed) {
-        this.state = step((int) seed);
+        this.state = stepFromSeed(seed & 0xffffffffL);
+    }
+
+    /**
+     * The priming iteration, done on the seed as an UNSIGNED 32-bit value -- seeds at or above
+     * 2^31 do occur, and the game divides them unsigned. Below 2^31 this is identical to a plain
+     * {@link #step}. Every intermediate still fits in an int: lo &lt; Q so A*lo &lt;= 2,147,272,004,
+     * and hi &lt;= 33,614 so R*hi &lt;= 95,329,304.
+     */
+    private static int stepFromSeed(long seed) {
+        int hi = (int) (seed / Q);
+        int lo = (int) (seed % Q);
+        int result = A * lo - R * hi;
+        if (result < 0) {
+            result += M;
+        }
+        return result;
     }
 
     public int getState() {

@@ -65,6 +65,75 @@ public static class Calculator
         return entries;
     }
 
+    /// <summary>
+    /// Rolls the item's "Bonus to All Pets" block.
+    /// </summary>
+    /// <remarks>
+    /// An item's base record, prefix and suffix can each carry a <c>petBonusName</c> field naming a
+    /// pet bonus record; pass the stat dictionary of each record that has one. Every source rolls
+    /// from its own stream primed with the ITEM seed, so the pet block is independent of the item's
+    /// own stats, and contributions from several sources are summed per field.
+    /// </remarks>
+    /// <param name="basePetStats">Fields of the record named by the BASE record's
+    /// <c>petBonusName</c>, or <c>null</c>.</param>
+    /// <param name="prefixPetStats">Fields of the record named by the PREFIX's
+    /// <c>petBonusName</c>, or <c>null</c>.</param>
+    /// <param name="prefix">The prefix affix record's own fields — its
+    /// <c>lootRandomizerJitter</c> is the jitter for <paramref name="prefixPetStats"/>.</param>
+    /// <param name="suffixPetStats">Fields of the record named by the SUFFIX's
+    /// <c>petBonusName</c>, or <c>null</c>.</param>
+    /// <param name="suffix">The suffix affix record's own fields — its
+    /// <c>lootRandomizerJitter</c> is the jitter for <paramref name="suffixPetStats"/>.</param>
+    /// <param name="seed">The item's seed.</param>
+    /// <returns>The rolled pet stats in draw order; empty when the item has no pet bonus.</returns>
+    public static IReadOnlyList<StatEntry> CalculatePetBonus(
+        IReadOnlyDictionary<string, string>? basePetStats,
+        IReadOnlyDictionary<string, string>? prefixPetStats,
+        IReadOnlyDictionary<string, string>? prefix,
+        IReadOnlyDictionary<string, string>? suffixPetStats,
+        IReadOnlyDictionary<string, string>? suffix,
+        uint seed)
+    {
+        var sources = new List<ItemStatEngine.PetBonusSource>();
+        if (basePetStats is not null)
+            sources.Add(new ItemStatEngine.PetBonusSource(ToInputStats(basePetStats).ToList(), BaseRecordJitterPercent));
+        if (prefixPetStats is not null)
+            sources.Add(new ItemStatEngine.PetBonusSource(ToInputStats(prefixPetStats).ToList(), AffixJitter(prefix)));
+        if (suffixPetStats is not null)
+            sources.Add(new ItemStatEngine.PetBonusSource(ToInputStats(suffixPetStats).ToList(), AffixJitter(suffix)));
+
+        if (sources.Count == 0) return Array.Empty<StatEntry>();
+
+        var result = ItemStatEngine.ComputePetBonus(sources, seed);
+
+        var entries = new List<StatEntry>();
+        var emitted = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var key in ItemStatEngine.DrawOrderKeys)
+            if (result.Stats.TryGetValue(key, out var v) && emitted.Add(key))
+                entries.Add(new StatEntry(key, v));
+
+        foreach (var kv in result.Stats)
+            if (emitted.Add(kv.Key))
+                entries.Add(new StatEntry(kv.Key, kv.Value));
+
+        return entries;
+    }
+
+    /// <summary>The jitter percent an item's own base record rolls at.</summary>
+    private const double BaseRecordJitterPercent = 20.0;
+
+    /// <summary>An affix rolls its contributions at its own <c>lootRandomizerJitter</c>; a record
+    /// without that field does not jitter at all (fixed value, no draw).</summary>
+    private static double AffixJitter(IReadOnlyDictionary<string, string>? affix)
+    {
+        if (affix is not null
+            && affix.TryGetValue("lootRandomizerJitter", out var raw)
+            && double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct))
+            return pct;
+        return 0.0;
+    }
+
     private static IEnumerable<ItemStatEngine.InputStat> ToInputStats(IReadOnlyDictionary<string, string> stats)
     {
         foreach (var kv in stats)

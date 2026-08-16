@@ -20,9 +20,11 @@ export function step(s) {
 }
 
 export class MinstdRandom {
-  // seed is treated as an unsigned 32-bit value; `| 0` reproduces the game's (int)seed cast.
+  // The seed is an UNSIGNED 32-bit value, and the priming iteration divides it unsigned. Seeds at
+  // or above 2^31 do occur, and reinterpreting one as a negative int first gives a different
+  // stream for exactly those seeds; below 2^31 the two are identical.
   constructor(seed) {
-    this.state = step(seed | 0);
+    this.state = step(seed >>> 0);
   }
 
   next() {

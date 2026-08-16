@@ -335,6 +335,117 @@ public final class ItemStatEngine {
     public static Result compute(Map<String, Double> values, Map<String, String> text, long seed,
                                  Map<String, Double> pValues, Map<String, String> pText,
                                  Map<String, Double> sValues, Map<String, String> sText) {
+        return computeCore(values, text, seed, pValues, pText, sValues, sText, BASE_JITTER_PERCENT, null);
+    }
+
+    /**
+     * One pet-bonus source: the parsed stats of the record named by a {@code petBonusName} field,
+     * together with the jitter percent of the record that named it.
+     *
+     * <p>Field names may carry the {@code pet} prefix the game database applies to them
+     * ({@code petoffensiveTotalDamageModifier}); they are normalized internally, so unprefixed
+     * names read straight from the DBR work too. The jitter is 20 when the base item record
+     * carries the {@code petBonusName}, or the affix's own {@code lootRandomizerJitter} when a
+     * prefix/suffix carries it (absent means 0: that source's values are fixed and draw nothing).
+     */
+    public static final class PetBonusSource {
+        public final Map<String, Double> values;
+        public final Map<String, String> text;
+        public final double jitterPercent;
+
+        public PetBonusSource(Map<String, Double> values, Map<String, String> text, double jitterPercent) {
+            this.values = values;
+            this.text = text;
+            this.jitterPercent = jitterPercent;
+        }
+    }
+
+    /**
+     * Rolls an item's "Bonus to All Pets" block from the pet bonus records its base record, prefix
+     * and suffix point at, plus the item's seed.
+     *
+     * <p>Each source rolls from its <b>own</b> stream primed with the ITEM seed, starting at draw
+     * 1: the pet stream is independent of the item's own stat stream (neither consumes the other's
+     * draws) and, with several sources, every source restarts at draw 1. Within a source the
+     * fields draw in the same store/field order and with the same per-kind mechanics as regular
+     * item stats, at that source's own jitter percent, and with no attributeScalePercent /
+     * lootRandomizerScale scaling. Contributions from several sources are summed per field into one
+     * displayed line. The order of {@code sources} does not matter.
+     *
+     * @param sources one entry per contributing {@code petBonusName} record
+     * @param seed    the ITEM's seed (there is no separate pet seed)
+     */
+    public static Result computePetBonus(List<PetBonusSource> sources, long seed) {
+        Map<String, Double> merged = new HashMap<String, Double>();
+        List<ProcLine> procLines = new ArrayList<ProcLine>();
+        List<String> unmodeled = new ArrayList<String>();
+
+        for (PetBonusSource source : sources) {
+            Map<String, Double> values = new HashMap<String, Double>();
+            Map<String, String> text = new HashMap<String, String>();
+            normalizePetFields(source.values, source.text, values, text);
+
+            Result one = computeCore(values, text, seed, null, null, null, null,
+                    source.jitterPercent, Double.valueOf(0.0));
+
+            for (Map.Entry<String, Double> kv : one.stats.entrySet()) {
+                // Rolled values merge into one line; zero-draw echoed fields (Chance, DurationMin,
+                // resist caps) are taken once -- summing those would double a duration or a chance.
+                if (isFixed(kv.getKey())) {
+                    if (!merged.containsKey(kv.getKey())) merged.put(kv.getKey(), kv.getValue());
+                } else {
+                    double prev = merged.containsKey(kv.getKey()) ? merged.get(kv.getKey()) : 0.0;
+                    merged.put(kv.getKey(), prev + kv.getValue());
+                }
+            }
+            procLines.addAll(one.procLines);
+            for (String f : one.unmodeledFields) {
+                if (!unmodeled.contains(f)) unmodeled.add(f);
+            }
+        }
+
+        Collections.sort(unmodeled);
+        return new Result(merged, unmodeled, procLines);
+    }
+
+    /**
+     * Strips the {@code pet} field-name prefix the game database applies to every field of a pet
+     * bonus record ({@code petoffensiveTotalDamageModifier} -> {@code offensiveTotalDamageModifier}).
+     * Already-unprefixed rows pass through untouched, as do non-stat rows like
+     * {@code pettemplateName}.
+     */
+    private static void normalizePetFields(Map<String, Double> srcValues, Map<String, String> srcText,
+                                           Map<String, Double> outValues, Map<String, String> outText) {
+        if (srcValues != null) {
+            for (Map.Entry<String, Double> kv : srcValues.entrySet()) {
+                outValues.put(bareFieldName(kv.getKey()), kv.getValue());
+            }
+        }
+        if (srcText != null) {
+            for (Map.Entry<String, String> kv : srcText.entrySet()) {
+                outText.put(bareFieldName(kv.getKey()), kv.getValue());
+            }
+        }
+    }
+
+    private static String bareFieldName(String field) {
+        if (field.startsWith("pet")) {
+            String bare = field.substring(3);
+            if (startsWithAny(bare, STAT_PREFIXES)) return bare;
+        }
+        return field;
+    }
+
+    /**
+     * The shared roll pass. {@code baseJitterPct} is the jitter percent of the record supplied as
+     * {@code values}: the 20% constant for an item's base record, the referencing affix's
+     * {@code lootRandomizerJitter} for an affix-sourced pet bonus. A non-null
+     * {@code scalePercentOverride} replaces the record's own attributeScalePercent.
+     */
+    private static Result computeCore(Map<String, Double> values, Map<String, String> text, long seed,
+                                      Map<String, Double> pValues, Map<String, String> pText,
+                                      Map<String, Double> sValues, Map<String, String> sText,
+                                      double baseJitterPct, Double scalePercentOverride) {
         final boolean hasPrefix = pValues != null;
         final boolean hasSuffix = sValues != null;
         if (pValues == null) { pValues = new HashMap<String, Double>(); pText = new HashMap<String, String>(); }
@@ -343,7 +454,8 @@ public final class ItemStatEngine {
         final double pfxPct = get(pValues, "lootRandomizerJitter");
         final double sfxPct = get(sValues, "lootRandomizerJitter");
         final double affixScaleAdd = get(pValues, "lootRandomizerScale") + get(sValues, "lootRandomizerScale");
-        final double sp = get(values, "attributeScalePercent") + affixScaleAdd;
+        final double sp = scalePercentOverride != null ? scalePercentOverride.doubleValue()
+                : get(values, "attributeScalePercent") + affixScaleAdd;
 
         final MinstdRandom rng = new MinstdRandom(seed);
         final Map<String, Double> result = new HashMap<String, Double>();
@@ -379,7 +491,7 @@ public final class ItemStatEngine {
                     double[] acc = { 0.0, 0.0 }; // fMin, fSpread
                     boolean anyDrawn = false;
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
                     boolean[] active = { true, hasPrefix, hasSuffix };
                     boolean[] isBase = { true, false, false };
                     for (int i = 0; i < 3; i++) {
@@ -417,7 +529,7 @@ public final class ItemStatEngine {
                     double[] acc = { 0.0, 0.0 };
                     boolean anyDrawn = false;
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
                     boolean[] active = { true, hasPrefix, hasSuffix };
                     for (int i = 0; i < 3; i++) {
                         if (!active[i]) continue;
@@ -451,7 +563,7 @@ public final class ItemStatEngine {
                     earlyDrawer.draw();
                     double rMin = 0.0, rSpread = 0.0;
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
                     boolean[] active = { true, hasPrefix, hasSuffix };
                     for (int i = 0; i < 3; i++) {
                         if (!active[i]) continue;
@@ -472,7 +584,7 @@ public final class ItemStatEngine {
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
 
@@ -492,7 +604,7 @@ public final class ItemStatEngine {
                     Map<String, Double> acc = new LinkedHashMap<String, Double>();
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues);
                     Map<String, String>[] texts = asTextArray(text, pText, sText);
-                    double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
                     boolean[] active = { true, hasPrefix, hasSuffix };
                     String firstKey = null;
                     int distinct = 0;
@@ -517,7 +629,7 @@ public final class ItemStatEngine {
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
                     result.put(minF, tot);
@@ -528,7 +640,7 @@ public final class ItemStatEngine {
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
                     result.put(minF, e.scales ? Jitter.applyScale(tot, sp) : roundAway(tot));
@@ -545,7 +657,7 @@ public final class ItemStatEngine {
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), BASE_JITTER_PERCENT, rng);
+                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
                     result.put(minF, tot);
@@ -565,7 +677,7 @@ public final class ItemStatEngine {
                         if (has(values, durF) || has(pValues, durF) || has(sValues, durF)) {
                             double vTot = 0.0, dTot = 0.0;
                             Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                            double[] pcts = { BASE_JITTER_PERCENT, pfxPct, sfxPct };
+                            double[] pcts = { baseJitterPct, pfxPct, sfxPct };
                             boolean[] active = { true, hasPrefix, hasSuffix };
                             for (int i = 0; i < 3; i++) {
                                 if (!active[i]) continue;
@@ -582,24 +694,24 @@ public final class ItemStatEngine {
                     if (e.kind == Kind.SKILL) {
                         boolean early = SKILL_EARLY.contains(f) && (pfxHasSkill || sfxHasSkill);
                         if (early) {
-                            bj = Jitter.skillJitter(bv, BASE_JITTER_PERCENT, rng);
+                            bj = Jitter.skillJitter(bv, baseJitterPct, rng);
                             result.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0) + bj);
                             break;
                         }
                         pj = hasPrefix ? Jitter.skillJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.skillJitter(sv, sfxPct, rng) : 0.0;
-                        bj = Jitter.skillJitter(bv, BASE_JITTER_PERCENT, rng);
+                        bj = Jitter.skillJitter(bv, baseJitterPct, rng);
                     } else if (e.kind == Kind.DMG || e.kind == Kind.DEF || e.kind == Kind.RETALMOD) {
                         // DMG, DEF AND RETALMOD draw base FIRST, then prefix, then suffix (the
                         // retaliation store is base-first: base loaded/jittered before affixes, then
                         // merged by summing). Only matters when 2+ sources carry the same field.
-                        bj = Jitter.charJitter(bv, BASE_JITTER_PERCENT, rng);
+                        bj = Jitter.charJitter(bv, baseJitterPct, rng);
                         pj = hasPrefix ? Jitter.charJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;
                     } else {
                         pj = hasPrefix ? Jitter.charJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;
-                        bj = Jitter.charJitter(bv, BASE_JITTER_PERCENT, rng);
+                        bj = Jitter.charJitter(bv, baseJitterPct, rng);
                     }
                     if (MODIFIER_CHANCE_SPLIT_FIELDS.contains(f) && (hasPrefix || hasSuffix)) {
                         String chF = f + "Chance";

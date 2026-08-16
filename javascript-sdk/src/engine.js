@@ -260,6 +260,73 @@ function parseStats(dict) {
 
 // Computes the rolled stats. Returns { stats, procLines, unmodeled }.
 export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
+  return computeCore(baseDict, seed, prefixDict, suffixDict, BASE_JITTER_PERCENT, null);
+}
+
+// Strips the `pet` field-name prefix the game database applies to every field of a pet bonus
+// record (petoffensiveTotalDamageModifier -> offensiveTotalDamageModifier). Already-unprefixed
+// rows pass through untouched, as do non-stat rows such as pettemplateName.
+function normalizePetFields(dict) {
+  const out = Object.create(null);
+  for (const key of Object.keys(dict ?? {})) {
+    let name = key;
+    if (key.startsWith('pet')) {
+      const bare = key.slice(3);
+      if (STAT_PREFIXES.some((p) => bare.startsWith(p))) name = bare;
+    }
+    out[name] = dict[key];
+  }
+  return out;
+}
+
+/**
+ * Rolls an item's "Bonus to All Pets" block from the pet bonus records its base record, prefix and
+ * suffix point at, plus the item's seed.
+ *
+ * Each source rolls from its OWN stream primed with the ITEM seed, starting at draw 1: the pet
+ * stream is independent of the item's own stat stream (neither consumes the other's draws) and,
+ * with several sources, every source restarts at draw 1. Within a source the fields draw in the
+ * same store/field order and with the same per-kind mechanics as regular item stats, at that
+ * source's own jitter percent, and with no attributeScalePercent / lootRandomizerScale scaling.
+ * Contributions from several sources are summed per field into one displayed line, so the order of
+ * `sources` does not matter.
+ *
+ * @param {Array<{stats: Object<string,string>, jitterPercent: number}>} sources One entry per
+ *   contributing petBonusName record. jitterPercent is 20 when the item's base record names it, or
+ *   the affix's own lootRandomizerJitter when a prefix/suffix does (absent -> 0: fixed, no draw).
+ * @param {number} seed The ITEM's seed (there is no separate pet seed).
+ * @returns {{stats: Object<string,number>, procLines: Array, unmodeled: string[]}}
+ */
+export function computePetBonus(sources, seed) {
+  const stats = Object.create(null);
+  const procLines = [];
+  const unmodeled = [];
+
+  for (const source of sources ?? []) {
+    const one = computeCore(normalizePetFields(source.stats), seed, null, null,
+      source.jitterPercent ?? 0.0, 0.0);
+    for (const key of Object.keys(one.stats)) {
+      // Rolled values merge into one line; zero-draw echoed fields (Chance, DurationMin, resist
+      // caps) are taken once — summing those would double a duration or a chance.
+      if (isFixed(key)) {
+        if (!(key in stats)) stats[key] = one.stats[key];
+      } else {
+        stats[key] = (stats[key] ?? 0) + one.stats[key];
+      }
+    }
+    procLines.push(...one.procLines);
+    for (const f of one.unmodeled) if (!unmodeled.includes(f)) unmodeled.push(f);
+  }
+
+  unmodeled.sort();
+  return { stats, procLines, unmodeled };
+}
+
+// The shared roll pass. `baseJitterPercent` is the jitter percent of the record supplied as
+// `baseDict`: the 20% constant for an item's base record, the referencing affix's
+// lootRandomizerJitter for an affix-sourced pet bonus. A non-null `scalePercentOverride` replaces
+// the record's own attributeScalePercent.
+function computeCore(baseDict, seed, prefixDict, suffixDict, baseJitterPercent, scalePercentOverride) {
   const { values, text } = parseStats(baseDict);
   const hasPrefix = prefixDict != null;
   const hasSuffix = suffixDict != null;
@@ -270,7 +337,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
   const pfxPct = pValues['lootRandomizerJitter'] ?? 0.0;
   const sfxPct = sValues['lootRandomizerJitter'] ?? 0.0;
   const affixScaleAdd = (pValues['lootRandomizerScale'] ?? 0.0) + (sValues['lootRandomizerScale'] ?? 0.0);
-  const sp = (values['attributeScalePercent'] ?? 0.0) + affixScaleAdd;
+  const sp = scalePercentOverride ?? ((values['attributeScalePercent'] ?? 0.0) + affixScaleAdd);
 
   const rng = new MinstdRandom(seed);
   const result = Object.create(null);
@@ -326,7 +393,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
           fMin += jMn;
           fSpread += jSpread;
         };
-        accumulateFlat(values, BASE_JITTER_PERCENT, true, true);
+        accumulateFlat(values, baseJitterPercent, true, true);
         accumulateFlat(pValues, pfxPct, hasPrefix, false);
         accumulateFlat(sValues, sfxPct, hasSuffix, false);
         if (!anyDrawn) break;
@@ -359,7 +426,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
           fMin += jMn;
           fSpread += jSpread;
         };
-        accumulateSlowFlat(values, BASE_JITTER_PERCENT);
+        accumulateSlowFlat(values, baseJitterPercent);
         if (hasPrefix) accumulateSlowFlat(pValues, pfxPct);
         if (hasSuffix) accumulateSlowFlat(sValues, sfxPct);
         if (!anyDrawn) break;
@@ -381,7 +448,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
           rMin += jitterChar(mn, pct, rng);
           rSpread += jitterChar(Math.max(0.0, mx - mn), pct, rng);
         };
-        accumulateRetal(values, BASE_JITTER_PERCENT, true);
+        accumulateRetal(values, baseJitterPercent, true);
         accumulateRetal(pValues, pfxPct, hasPrefix);
         accumulateRetal(sValues, sfxPct, hasSuffix);
         result[minF] = Math.trunc(rMin);
@@ -395,7 +462,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
         drawSkillEarly();
         let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], BASE_JITTER_PERCENT, rng);
+        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
         if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
         if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
 
@@ -425,7 +492,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
           if (!acc.has(key)) accOrder.push(key);
           acc.set(key, (acc.get(key) ?? 0) + jitterConversion(v, pct, rng));
         };
-        accumulateConv(values, text, BASE_JITTER_PERCENT, true);
+        accumulateConv(values, text, baseJitterPercent, true);
         accumulateConv(pValues, pText, pfxPct, hasPrefix);
         accumulateConv(sValues, sText, sfxPct, hasSuffix);
         if (accOrder.length === 0) break;
@@ -438,7 +505,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
         drawSkillEarly();
         let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], BASE_JITTER_PERCENT, rng);
+        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
         if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
         if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
         result[minF] = tot; // no scale
@@ -449,7 +516,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
         drawSkillEarly();
         let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], BASE_JITTER_PERCENT, rng);
+        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
         if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
         if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
         result[minF] = e.scales ? applyScale(tot, sp) : roundAway(tot);
@@ -466,7 +533,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
         drawSkillEarly();
         let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], BASE_JITTER_PERCENT, rng);
+        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
         if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
         if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
         result[minF] = tot; // no scale
@@ -493,7 +560,7 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
               vTot += jitterChar(get(src, f), pct, rng);
               dTot += jitterChar(get(src, durF), pct, rng);
             };
-            accumulatePair(values, BASE_JITTER_PERCENT, true);
+            accumulatePair(values, baseJitterPercent, true);
             accumulatePair(pValues, pfxPct, hasPrefix);
             accumulatePair(sValues, sfxPct, hasSuffix);
             result[f] = e.scales ? applyScale(vTot, sp) : vTot;
@@ -506,21 +573,21 @@ export function compute(baseDict, seed, prefixDict = null, suffixDict = null) {
         if (e.kind === 'Skill') {
           const early = SKILL_EARLY.has(f) && (pfxHasSkill || sfxHasSkill);
           if (early) {
-            bj = jitterSkill(bv, BASE_JITTER_PERCENT, rng);
+            bj = jitterSkill(bv, baseJitterPercent, rng);
             result[f] = (skillEarly[f] ?? 0) + bj;
             break;
           }
           pj = hasPrefix ? jitterSkill(pv, pfxPct, rng) : 0.0;
           sj = hasSuffix ? jitterSkill(sv, sfxPct, rng) : 0.0;
-          bj = jitterSkill(bv, BASE_JITTER_PERCENT, rng);
+          bj = jitterSkill(bv, baseJitterPercent, rng);
         } else if (e.kind === 'Dmg' || e.kind === 'Def' || e.kind === 'RetalMod') {
-          bj = jitterChar(bv, BASE_JITTER_PERCENT, rng);
+          bj = jitterChar(bv, baseJitterPercent, rng);
           pj = hasPrefix ? jitterChar(pv, pfxPct, rng) : 0.0;
           sj = hasSuffix ? jitterChar(sv, sfxPct, rng) : 0.0;
         } else {
           pj = hasPrefix ? jitterChar(pv, pfxPct, rng) : 0.0;
           sj = hasSuffix ? jitterChar(sv, sfxPct, rng) : 0.0;
-          bj = jitterChar(bv, BASE_JITTER_PERCENT, rng);
+          bj = jitterChar(bv, baseJitterPercent, rng);
         }
         if (MODIFIER_CHANCE_SPLIT_FIELDS.has(f) && (hasPrefix || hasSuffix)) {
           const chF = f + 'Chance';

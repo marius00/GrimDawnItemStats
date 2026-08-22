@@ -10,8 +10,8 @@ import java.util.Set;
 /**
  * High-level entry point for computing an item's real, seed-applied stats.
  *
- * <p>Supply the raw stat fields for the item's base record and (optionally) its prefix and suffix
- * affix records as plain {@code field -> value} maps, exactly as parsed from the game database.
+ * <p>Supply the raw stat fields for the item's base record and (optionally) its prefix, suffix and
+ * modifier records as plain {@code field -> value} maps, exactly as parsed from the game database.
  * Every value is given as a string: numeric fields are parsed automatically and the few text
  * fields (e.g. the conversion in/out damage types) are used as-is.
  *
@@ -51,6 +51,17 @@ public final class Calculator {
      */
     public static List<StatEntry> calculate(Map<String, String> baseStats, Map<String, String> prefix,
                                             Map<String, String> suffix, long seed) {
+        return calculate(baseStats, prefix, suffix, seed, null);
+    }
+
+    /**
+     * As above, plus the modifier record: a crafted item's blacksmith bonus.
+     *
+     * @param modifier the modifier record's fields, or {@code null} if the item has none
+     */
+    public static List<StatEntry> calculate(Map<String, String> baseStats, Map<String, String> prefix,
+                                            Map<String, String> suffix, long seed,
+                                            Map<String, String> modifier) {
         if (baseStats == null) {
             throw new IllegalArgumentException("baseStats is required");
         }
@@ -58,11 +69,13 @@ public final class Calculator {
         Parsed b = parse(baseStats);
         Parsed p = prefix == null ? null : parse(prefix);
         Parsed s = suffix == null ? null : parse(suffix);
+        Parsed m = modifier == null ? null : parse(modifier);
 
         ItemStatEngine.Result r = ItemStatEngine.compute(
                 b.values, b.text, seed,
                 p == null ? null : p.values, p == null ? null : p.text,
-                s == null ? null : s.values, s == null ? null : s.text);
+                s == null ? null : s.values, s == null ? null : s.text,
+                m == null ? null : m.values, m == null ? null : m.text);
 
         List<StatEntry> entries = new ArrayList<StatEntry>();
         Set<String> emitted = new HashSet<String>();

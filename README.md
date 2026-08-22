@@ -11,10 +11,10 @@ dependencies; integrate by project reference or by copying the source files.
 All three expose the same simple entry point:
 
 ```
-calculate(baseStats, prefix, suffix, seed) -> ordered list of (field, value)
+calculate(baseStats, prefix, suffix, seed, modifier) -> ordered list of (field, value)
 ```
 
-`baseStats` is required; `prefix` and `suffix` are optional (may be null). Each is a `field -> value`
+`baseStats` is required; `prefix`, `suffix` and `modifier` are optional (may be null). `modifier` is the blacksmith completion bonus. Each is a `field -> value`
 map of strings, exactly as parsed from the game database. The result is an **ordered list** in the
 game's draw order.
 

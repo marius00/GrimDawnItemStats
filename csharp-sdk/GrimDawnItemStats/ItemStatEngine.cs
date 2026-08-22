@@ -393,14 +393,16 @@ public static class ItemStatEngine
     /// record's <c>attributeScalePercent</c>.</param>
     /// <param name="prefixStats">All stat rows for the item's prefix record, if any.</param>
     /// <param name="suffixStats">All stat rows for the item's suffix record, if any.</param>
+    /// <param name="modifierStats">All stat rows for the item's modifier record (the blacksmith
+    /// bonus on a crafted item), if any.</param>
     /// <remarks>
-    /// <para><b>Affixes (prefix / suffix).</b> The per-field draw order is
-    /// <c>Prefix → Suffix → Base (last)</c>. All three call the same jitter function, each with its
+    /// <para><b>Affixes (prefix / suffix / modifier).</b> The per-field draw order is
+    /// <c>Prefix → Suffix → Modifier → Base (last)</c>. All four call the same jitter function, each with its
     /// OWN field value and its OWN <c>lootRandomizerJitter</c> percent (not the base record's
     /// constant 20%). If an affix record has no <c>lootRandomizerJitter</c> stat, its contribution
     /// to that field does not jitter at all (fixed, 0 draws, value echoed). The jittered
     /// contributions are SUMMED, then scaled once for scale-eligible fields using
-    /// <c>sp = base attributeScalePercent + prefix lootRandomizerScale + suffix lootRandomizerScale</c>.
+    /// <c>sp = base attributeScalePercent + each affix source's own lootRandomizerScale</c>.
     /// </para>
     /// <para>All affix-touched field shapes are handled: scalar fields, flat / retaliation-flat
     /// (min, spread) pairs (summed component-wise per source, scale applied once to the summed
@@ -412,8 +414,9 @@ public static class ItemStatEngine
         uint seed,
         double? scalePercentOverride = null,
         IEnumerable<InputStat>? prefixStats = null,
-        IEnumerable<InputStat>? suffixStats = null)
-        => ComputeCore(stats, seed, scalePercentOverride, prefixStats, suffixStats, BaseJitterPercent);
+        IEnumerable<InputStat>? suffixStats = null,
+        IEnumerable<InputStat>? modifierStats = null)
+        => ComputeCore(stats, seed, scalePercentOverride, prefixStats, suffixStats, modifierStats, BaseJitterPercent);
 
     /// <summary>One pet-bonus source: the stat rows of the record named by a <c>petBonusName</c>
     /// field, together with the jitter percent of the record that named it.</summary>
@@ -451,7 +454,7 @@ public static class ItemStatEngine
         foreach (var source in sources)
         {
             var one = ComputeCore(NormalizePetFields(source.Stats), seed,
-                scalePercentOverride: 0.0, prefixStats: null, suffixStats: null,
+                scalePercentOverride: 0.0, prefixStats: null, suffixStats: null, modifierStats: null,
                 baseJitterPct: source.JitterPercent);
 
             foreach (var kv in one.Stats)
@@ -502,21 +505,26 @@ public static class ItemStatEngine
         double? scalePercentOverride,
         IEnumerable<InputStat>? prefixStats,
         IEnumerable<InputStat>? suffixStats,
+        IEnumerable<InputStat>? modifierStats,
         double baseJitterPct)
     {
         var (values, text) = ParseStats(stats);
         bool hasPrefix = prefixStats is not null;
         bool hasSuffix = suffixStats is not null;
+        bool hasModifier = modifierStats is not null;
         var (pValues, pText) = hasPrefix ? ParseStats(prefixStats!) : (new(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal));
         var (sValues, sText) = hasSuffix ? ParseStats(suffixStats!) : (new(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal));
+        var (mValues, mText) = hasModifier ? ParseStats(modifierStats!) : (new(StringComparer.Ordinal), new Dictionary<string, string>(StringComparer.Ordinal));
 
         // Absence of lootRandomizerJitter means that affix's own contribution never jitters (fixed,
         // 0 draws). Defaulting to 0 here (rather than the base record's 20%) reproduces that:
         // Jitter.Char/Skill treat a 0 percent as a no-draw.
         double pfxPct = pValues.GetValueOrDefault("lootRandomizerJitter", 0.0);
         double sfxPct = sValues.GetValueOrDefault("lootRandomizerJitter", 0.0);
+        double modPct = mValues.GetValueOrDefault("lootRandomizerJitter", 0.0);
         double affixScaleAdd = pValues.GetValueOrDefault("lootRandomizerScale", 0.0)
-            + sValues.GetValueOrDefault("lootRandomizerScale", 0.0);
+            + sValues.GetValueOrDefault("lootRandomizerScale", 0.0)
+            + mValues.GetValueOrDefault("lootRandomizerScale", 0.0);
 
         double sp = scalePercentOverride
             ?? (values.GetValueOrDefault("attributeScalePercent", 0.0) + affixScaleAdd);
@@ -527,7 +535,7 @@ public static class ItemStatEngine
         var procLines = new List<ProcLine>();
         var handledDur = new HashSet<string>(StringComparer.Ordinal);
 
-        bool ScalarPresent(string f) => values.ContainsKey(f) || pValues.ContainsKey(f) || sValues.ContainsKey(f);
+        bool ScalarPresent(string f) => values.ContainsKey(f) || pValues.ContainsKey(f) || sValues.ContainsKey(f) || mValues.ContainsKey(f);
         bool isOffhand = text.TryGetValue("Class", out var itemCls) && itemCls == "WeaponArmor_Offhand";
 
         // Skill-store fields (skillCooldownReduction/skillManaCostReduction) sourced from an AFFIX
@@ -566,7 +574,8 @@ public static class ItemStatEngine
                     string minF = e.Field + "Min", maxF = e.Field + "Max";
                     bool anyPresent = values.ContainsKey(minF) || values.ContainsKey(maxF)
                         || pValues.ContainsKey(minF) || pValues.ContainsKey(maxF)
-                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF);
+                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF)
+                        || mValues.ContainsKey(minF) || mValues.ContainsKey(maxF);
                     if (!anyPresent) break;
                     DrawSkillEarly();
                     // The value-array pair is (min, spread) where spread = max(0, max - min).
@@ -594,7 +603,7 @@ public static class ItemStatEngine
                         // affix-merge context (hasPrefix||hasSuffix) — a base-only item's own
                         // per-field Chance is just its group's displayed chance (0 draws, no merge
                         // risk since there's only ever one source).
-                        if ((hasPrefix || hasSuffix) && src.TryGetValue(chF, out var chance))
+                        if ((hasPrefix || hasSuffix || hasModifier) && src.TryGetValue(chF, out var chance))
                         {
                             double sMin = Jitter.ApplyScale(jMn, sp);
                             double sMax = Math.Truncate(sMin + jSpread);
@@ -609,6 +618,7 @@ public static class ItemStatEngine
                     AccumulateFlat(values, baseJitterPct, true, true);
                     AccumulateFlat(pValues, pfxPct, hasPrefix, false);
                     AccumulateFlat(sValues, sfxPct, hasSuffix, false);
+                    AccumulateFlat(mValues, modPct, hasModifier, false);
                     if (!anyDrawn) break;
                     fMin = Jitter.ApplyScale(fMin, sp);
                     result[minF] = Math.Truncate(fMin);
@@ -629,7 +639,8 @@ public static class ItemStatEngine
                     if (values.ContainsKey(minF) && !values.ContainsKey(durF)) break;
                     bool anyPresent = values.ContainsKey(minF) || values.ContainsKey(maxF)
                         || pValues.ContainsKey(minF) || pValues.ContainsKey(maxF)
-                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF);
+                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF)
+                        || mValues.ContainsKey(minF) || mValues.ContainsKey(maxF);
                     if (!anyPresent) break;
                     DrawSkillEarly();
                     string slowChF = e.Field + "Chance";
@@ -645,7 +656,7 @@ public static class ItemStatEngine
                         // A source carrying its own {Field}Chance is a separate proc DoT line (own
                         // scale, own DurationMin), NOT summed into the merged non-chance bucket —
                         // same split as the Flat case above; only in an affix-merge context.
-                        if ((hasPrefix || hasSuffix) && src.TryGetValue(slowChF, out var chance))
+                        if ((hasPrefix || hasSuffix || hasModifier) && src.TryGetValue(slowChF, out var chance))
                         {
                             double sMin = Jitter.ApplyScale(jMn, sp);
                             double sMax = Math.Truncate(sMin + jSpread);
@@ -661,6 +672,7 @@ public static class ItemStatEngine
                     AccumulateSlowFlat(values, baseJitterPct);
                     if (hasPrefix) AccumulateSlowFlat(pValues, pfxPct);
                     if (hasSuffix) AccumulateSlowFlat(sValues, sfxPct);
+                    if (hasModifier) AccumulateSlowFlat(mValues, modPct);
                     if (!anyDrawn) break;
                     fMin = Jitter.ApplyScale(fMin, sp);
                     result[minF] = Math.Truncate(fMin);
@@ -672,7 +684,8 @@ public static class ItemStatEngine
                     string minF = e.Field + "Min", maxF = e.Field + "Max";
                     bool anyPresent = values.ContainsKey(minF) || values.ContainsKey(maxF)
                         || pValues.ContainsKey(minF) || pValues.ContainsKey(maxF)
-                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF);
+                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF)
+                        || mValues.ContainsKey(minF) || mValues.ContainsKey(maxF);
                     if (!anyPresent) break;
                     DrawSkillEarly();
                     // Same (min, spread) pair mechanism as Flat above, but retaliation never scales.
@@ -690,6 +703,7 @@ public static class ItemStatEngine
                     AccumulateRetal(values, baseJitterPct, true, true);
                     AccumulateRetal(pValues, pfxPct, hasPrefix, false);
                     AccumulateRetal(sValues, sfxPct, hasSuffix, false);
+                    AccumulateRetal(mValues, modPct, hasModifier, false);
                     result[minF] = Math.Truncate(rMin);
                     result[maxF] = Math.Truncate(rMin + rSpread);
                     break;
@@ -704,13 +718,14 @@ public static class ItemStatEngine
                     // is mechanically identical to RetalReflex: Min = seconds, one jittered draw (no
                     // scale), Chance fixed.
                     string minF = e.Field + "Min";
-                    bool present = values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF);
+                    bool present = values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF);
                     if (!present) break;
                     DrawSkillEarly();
                     double tot = 0.0;
                     if (values.TryGetValue(minF, out var bmn)) tot += Jitter.Char(bmn, baseJitterPct, rng);
                     if (hasPrefix && pValues.TryGetValue(minF, out var pmn)) tot += Jitter.Char(pmn, pfxPct, rng);
                     if (hasSuffix && sValues.TryGetValue(minF, out var smn)) tot += Jitter.Char(smn, sfxPct, rng);
+                    if (hasModifier && mValues.TryGetValue(minF, out var mmn)) tot += Jitter.Char(mmn, modPct, rng);
 
                     result[minF] = e.Kind == Kind.RetalReflex ? tot : Math.Round(tot, MidpointRounding.AwayFromZero);
                     foreach (var comp in e.Kind == Kind.RetalDur ? new[] { "DurationMin", "Chance" } : new[] { "Chance" })
@@ -719,6 +734,7 @@ public static class ItemStatEngine
                         if (values.TryGetValue(cf, out var cv0)) result[cf] = cv0;           // fixed, 0 draws
                         else if (pValues.TryGetValue(cf, out var cv1)) result[cf] = cv1;
                         else if (sValues.TryGetValue(cf, out var cv2)) result[cf] = cv2;
+                        else if (mValues.TryGetValue(cf, out var cv3)) result[cf] = cv3;
                     }
                     break;
                 }
@@ -747,6 +763,7 @@ public static class ItemStatEngine
                     AccumulateConv(values, text, baseJitterPct, true);
                     AccumulateConv(pValues, pText, pfxPct, hasPrefix);
                     AccumulateConv(sValues, sText, sfxPct, hasSuffix);
+                    AccumulateConv(mValues, mText, modPct, hasModifier);
                     if (accOrder.Count == 0) break;
                     result[e.Field] = acc[accOrder[0]];
                     if (accOrder.Count > 1)
@@ -758,12 +775,13 @@ public static class ItemStatEngine
                     // offensiveLifeLeech: per-source jitter (own pct), summed, no scale, Min-only.
                     // Damage store is base-first (base then prefix then suffix).
                     string minF = e.Field + "Min";
-                    if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF))) break;
+                    if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF))) break;
                     DrawSkillEarly();
                     double tot = 0.0;
                     if (values.TryGetValue(minF, out var blv)) tot += Jitter.Char(blv, baseJitterPct, rng);
                     if (hasPrefix && pValues.TryGetValue(minF, out var plv)) tot += Jitter.Char(plv, pfxPct, rng);
                     if (hasSuffix && sValues.TryGetValue(minF, out var slv)) tot += Jitter.Char(slv, sfxPct, rng);
+                    if (hasModifier && mValues.TryGetValue(minF, out var mlv)) tot += Jitter.Char(mlv, modPct, rng);
                     result[minF] = tot;   // no scale
                     break;
                 }
@@ -774,12 +792,13 @@ public static class ItemStatEngine
                     // reductions do not. DurationMin/Chance fixed (0 draws, echoed from the first
                     // source that has them, base first).
                     string minF = e.Field + "Min";
-                    if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF))) break;
+                    if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF))) break;
                     DrawSkillEarly();
                     double tot = 0.0;
                     if (values.TryGetValue(minF, out var bsv)) tot += Jitter.Char(bsv, baseJitterPct, rng);
                     if (hasPrefix && pValues.TryGetValue(minF, out var psv)) tot += Jitter.Char(psv, pfxPct, rng);
                     if (hasSuffix && sValues.TryGetValue(minF, out var ssv)) tot += Jitter.Char(ssv, sfxPct, rng);
+                    if (hasModifier && mValues.TryGetValue(minF, out var msv)) tot += Jitter.Char(msv, modPct, rng);
                     result[minF] = e.Scales ? Jitter.ApplyScale(tot, sp) : Math.Round(tot, MidpointRounding.AwayFromZero);
                     foreach (var comp in new[] { "DurationMin", "Chance" })
                     {
@@ -787,6 +806,7 @@ public static class ItemStatEngine
                         if (values.TryGetValue(cf, out var cv0)) result[cf] = cv0;           // fixed, 0 draws
                         else if (pValues.TryGetValue(cf, out var cv1)) result[cf] = cv1;
                         else if (sValues.TryGetValue(cf, out var cv2)) result[cf] = cv2;
+                        else if (mValues.TryGetValue(cf, out var cv3)) result[cf] = cv3;
                     }
                     break;
                 }
@@ -795,16 +815,18 @@ public static class ItemStatEngine
                     // Offensive reduction debuff: per-source jitter (own pct), summed, no scale;
                     // DurationMin fixed (0 draws, echoed from the first source that has it, base first).
                     string minF = e.Field + "Min", durF = e.Field + "DurationMin";
-                    if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF))) break;
+                    if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF))) break;
                     DrawSkillEarly();
                     double tot = 0.0;
                     if (values.TryGetValue(minF, out var brv)) tot += Jitter.Char(brv, baseJitterPct, rng);
                     if (hasPrefix && pValues.TryGetValue(minF, out var prv)) tot += Jitter.Char(prv, pfxPct, rng);
                     if (hasSuffix && sValues.TryGetValue(minF, out var srv)) tot += Jitter.Char(srv, sfxPct, rng);
+                    if (hasModifier && mValues.TryGetValue(minF, out var mrv)) tot += Jitter.Char(mrv, modPct, rng);
                     result[minF] = tot;   // no scale
                     if (values.TryGetValue(durF, out var dv0)) result[durF] = dv0;         // fixed, 0 draws
                     else if (pValues.TryGetValue(durF, out var dv1)) result[durF] = dv1;
                     else if (sValues.TryGetValue(durF, out var dv2)) result[durF] = dv2;
+                    else if (mValues.TryGetValue(durF, out var dv3)) result[durF] = dv3;
                     break;
                 }
                 default:
@@ -819,6 +841,7 @@ public static class ItemStatEngine
                     if (e.Kind != Kind.Char) DrawSkillEarly();
                     double pv = pValues.GetValueOrDefault(e.Field, 0.0);
                     double sv = sValues.GetValueOrDefault(e.Field, 0.0);
+                    double mv = mValues.GetValueOrDefault(e.Field, 0.0);
                     double bv = values.GetValueOrDefault(e.Field, 0.0);
                     if (e.Kind == Kind.Dmg && handledDur.Contains(e.Field))
                         break; // already drawn as part of its Slow{X}Modifier pair below
@@ -843,13 +866,14 @@ public static class ItemStatEngine
                             AccumulatePair(values, baseJitterPct, true);
                             AccumulatePair(pValues, pfxPct, hasPrefix);
                             AccumulatePair(sValues, sfxPct, hasSuffix);
+                            AccumulatePair(mValues, modPct, hasModifier);
                             result[e.Field] = e.Scales ? Jitter.ApplyScale(vTot, sp) : vTot;
                             result[durF] = Jitter.ApplyScale(dTot, sp);
                             handledDur.Add(durF);
                             break;
                         }
                     }
-                    double pj, sj, bj;
+                    double pj, sj, mj, bj;
                     if (e.Kind == Kind.Skill)
                     {
                         bool early = SkillEarly.Contains(e.Field) && (pfxHasSkill || sfxHasSkill);
@@ -857,12 +881,14 @@ public static class ItemStatEngine
                         {
                             // Affix contributions were drawn early (see DrawSkillEarly); only the
                             // base record's own part draws here at the deferred Skill position.
+                            mj = hasModifier ? Jitter.Skill(mv, modPct, rng) : 0.0;
                             bj = Jitter.Skill(bv, baseJitterPct, rng);
-                            result[e.Field] = skillEarly.GetValueOrDefault(e.Field) + bj;
+                            result[e.Field] = skillEarly.GetValueOrDefault(e.Field) + mj + bj;
                             break;
                         }
                         pj = hasPrefix ? Jitter.Skill(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.Skill(sv, sfxPct, rng) : 0.0;
+                        mj = hasModifier ? Jitter.Skill(mv, modPct, rng) : 0.0;
                         bj = Jitter.Skill(bv, baseJitterPct, rng);
                     }
                     else if (e.Kind is Kind.Dmg or Kind.Def or Kind.RetalMod)
@@ -870,21 +896,23 @@ public static class ItemStatEngine
                         bj = Jitter.Char(bv, baseJitterPct, rng);
                         pj = hasPrefix ? Jitter.Char(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.Char(sv, sfxPct, rng) : 0.0;
+                        mj = hasModifier ? Jitter.Char(mv, modPct, rng) : 0.0;
                     }
                     else
                     {
                         pj = hasPrefix ? Jitter.Char(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.Char(sv, sfxPct, rng) : 0.0;
+                        mj = hasModifier ? Jitter.Char(mv, modPct, rng) : 0.0;
                         bj = Jitter.Char(bv, baseJitterPct, rng);
                     }
-                    if (ModifierChanceSplitFields.Contains(e.Field) && (hasPrefix || hasSuffix))
+                    if (ModifierChanceSplitFields.Contains(e.Field) && (hasPrefix || hasSuffix || hasModifier))
                     {
                         // Chance split: draws already happened above (base/prefix/suffix, order
                         // unaffected) — a source carrying its own {Field}Chance is a separate proc
                         // line, NOT summed into the merged non-chance total.
                         string chF = e.Field + "Chance";
                         double tot = 0.0; bool any = false;
-                        foreach (var (src, j) in new[] { (values, bj), (pValues, pj), (sValues, sj) })
+                        foreach (var (src, j) in new[] { (values, bj), (pValues, pj), (sValues, sj), (mValues, mj) })
                         {
                             if (!src.ContainsKey(e.Field)) continue;
                             if (src.TryGetValue(chF, out var chance) && chance > 0)
@@ -894,7 +922,7 @@ public static class ItemStatEngine
                         if (any) result[e.Field] = e.Scales ? Jitter.ApplyScale(tot, sp) : tot;
                         break;
                     }
-                    double total = pj + sj + bj;
+                    double total = pj + sj + mj + bj;
                     result[e.Field] = e.Scales ? Jitter.ApplyScale(total, sp) : total;
                     break;
                 }
@@ -908,6 +936,7 @@ public static class ItemStatEngine
         var allFields = new HashSet<string>(values.Keys, StringComparer.Ordinal);
         allFields.UnionWith(pValues.Keys);
         allFields.UnionWith(sValues.Keys);
+        allFields.UnionWith(mValues.Keys);
         foreach (var field in allFields)
         {
             if (result.ContainsKey(field)) continue;
@@ -916,6 +945,7 @@ public static class ItemStatEngine
                 if (values.TryGetValue(field, out var bval)) result[field] = bval;
                 else if (pValues.TryGetValue(field, out var pval)) result[field] = pval;
                 else if (sValues.TryGetValue(field, out var sval)) result[field] = sval;
+                else if (mValues.TryGetValue(field, out var mval)) result[field] = mval;
             }
             else if (IsConcerning(field))
                 unmodeled.Add(field);

@@ -1,8 +1,8 @@
 // High-level entry point for computing an item's real, seed-applied stats.
 //
-// Supply the raw stat fields for the item's base record and (optionally) its prefix and suffix
-// affix records as plain objects mapping `field -> value`, exactly as parsed from the game
-// database. Values are given as strings (or numbers): numeric fields are parsed automatically and
+// Supply the raw stat fields for the item's base record and (optionally) its prefix, suffix and
+// modifier (blacksmith bonus) records as plain objects mapping `field -> value`, exactly as parsed
+// from the game database. Values are given as strings (or numbers): numeric fields are parsed automatically and
 // the few text fields (e.g. conversion in/out damage types) are used as-is.
 //
 // Returns the rolled stats as an array of { field, value } in the game's draw order. An array
@@ -29,12 +29,13 @@ function affixJitter(affix) {
  * @param {Object<string,string>|null} prefix Prefix affix fields, or null.
  * @param {Object<string,string>|null} suffix Suffix affix fields, or null.
  * @param {number} seed  The item's seed.
+ * @param {Object<string,string>|null} [modifier] Modifier (blacksmith bonus) fields, or null.
  * @returns {Array<{field: string, value: number}>} Rolled stats in draw order.
  */
-export function calculate(baseStats, prefix, suffix, seed) {
+export function calculate(baseStats, prefix, suffix, seed, modifier = null) {
   if (baseStats == null) throw new Error('baseStats is required');
 
-  const { stats, procLines } = compute(baseStats, seed, prefix ?? null, suffix ?? null);
+  const { stats, procLines } = compute(baseStats, seed, prefix ?? null, suffix ?? null, modifier ?? null);
 
   const entries = [];
   const emitted = new Set();

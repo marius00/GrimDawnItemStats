@@ -29,7 +29,7 @@ baseStats.put("conversionOutType", "Cold");
 baseStats.put("conversionPercentage", "15");
 
 List<Calculator.StatEntry> stats =
-    Calculator.calculate(baseStats, /* prefix */ null, /* suffix */ null, /* seed */ 63768175L);
+    Calculator.calculate(baseStats, /* prefix */ null, /* suffix */ null, /* seed */ 63768175L, /* modifier */ null);
 
 for (Calculator.StatEntry s : stats) {
     System.out.println(s.field + " = " + s.value);

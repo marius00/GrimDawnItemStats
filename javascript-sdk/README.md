@@ -29,7 +29,7 @@ const baseStats = {
   conversionPercentage: '15',
 };
 
-const stats = calculate(baseStats, /* prefix */ null, /* suffix */ null, /* seed */ 63768175);
+const stats = calculate(baseStats, /* prefix */ null, /* suffix */ null, /* seed */ 63768175, /* modifier */ null);
 
 for (const s of stats) console.log(`${s.field} = ${s.value}`);
 ```

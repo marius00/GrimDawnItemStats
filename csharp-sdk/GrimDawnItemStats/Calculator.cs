@@ -5,8 +5,8 @@ namespace GrimDawnItemStats;
 /// <summary>
 /// High-level entry point for computing an item's real, seed-applied stats.
 ///
-/// You supply the raw stat fields for the item's base record and (optionally) its prefix and
-/// suffix affix records as plain <c>field → value</c> dictionaries — exactly the data you already
+/// You supply the raw stat fields for the item's base record and (optionally) its prefix, suffix
+/// and modifier (blacksmith bonus) records as plain <c>field → value</c> dictionaries — exactly the data you already
 /// have from parsing the game database. Every value is passed as a string: numeric fields are
 /// parsed internally, and the handful of text fields (e.g. the conversion in/out damage types)
 /// are used as-is.
@@ -27,12 +27,15 @@ public static class Calculator
     /// <param name="prefix">The prefix affix record's fields, or <c>null</c> if the item has none.</param>
     /// <param name="suffix">The suffix affix record's fields, or <c>null</c> if the item has none.</param>
     /// <param name="seed">The item's seed.</param>
+    /// <param name="modifier">The modifier record's fields (a crafted item's blacksmith bonus), or
+    /// <c>null</c> if the item has none.</param>
     /// <returns>The rolled stats in draw order.</returns>
     public static IReadOnlyList<StatEntry> Calculate(
         IReadOnlyDictionary<string, string> baseStats,
         IReadOnlyDictionary<string, string>? prefix,
         IReadOnlyDictionary<string, string>? suffix,
-        uint seed)
+        uint seed,
+        IReadOnlyDictionary<string, string>? modifier = null)
     {
         if (baseStats is null) throw new ArgumentNullException(nameof(baseStats));
 
@@ -40,7 +43,8 @@ public static class Calculator
             ToInputStats(baseStats),
             seed,
             prefixStats: prefix is null ? null : ToInputStats(prefix),
-            suffixStats: suffix is null ? null : ToInputStats(suffix));
+            suffixStats: suffix is null ? null : ToInputStats(suffix),
+            modifierStats: modifier is null ? null : ToInputStats(modifier));
 
         var entries = new List<StatEntry>();
         var emitted = new HashSet<string>(StringComparer.Ordinal);

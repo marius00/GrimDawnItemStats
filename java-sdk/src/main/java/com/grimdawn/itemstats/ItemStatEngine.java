@@ -335,7 +335,16 @@ public final class ItemStatEngine {
     public static Result compute(Map<String, Double> values, Map<String, String> text, long seed,
                                  Map<String, Double> pValues, Map<String, String> pText,
                                  Map<String, Double> sValues, Map<String, String> sText) {
-        return computeCore(values, text, seed, pValues, pText, sValues, sText, BASE_JITTER_PERCENT, null);
+        return compute(values, text, seed, pValues, pText, sValues, sText, null, null);
+    }
+
+    /** As above, plus the modifier record (a crafted item's blacksmith bonus). */
+    public static Result compute(Map<String, Double> values, Map<String, String> text, long seed,
+                                 Map<String, Double> pValues, Map<String, String> pText,
+                                 Map<String, Double> sValues, Map<String, String> sText,
+                                 Map<String, Double> mValues, Map<String, String> mText) {
+        return computeCore(values, text, seed, pValues, pText, sValues, sText, mValues, mText,
+                BASE_JITTER_PERCENT, null);
     }
 
     /**
@@ -385,7 +394,7 @@ public final class ItemStatEngine {
             Map<String, String> text = new HashMap<String, String>();
             normalizePetFields(source.values, source.text, values, text);
 
-            Result one = computeCore(values, text, seed, null, null, null, null,
+            Result one = computeCore(values, text, seed, null, null, null, null, null, null,
                     source.jitterPercent, Double.valueOf(0.0));
 
             for (Map.Entry<String, Double> kv : one.stats.entrySet()) {
@@ -445,15 +454,20 @@ public final class ItemStatEngine {
     private static Result computeCore(Map<String, Double> values, Map<String, String> text, long seed,
                                       Map<String, Double> pValues, Map<String, String> pText,
                                       Map<String, Double> sValues, Map<String, String> sText,
+                                      Map<String, Double> mValues, Map<String, String> mText,
                                       double baseJitterPct, Double scalePercentOverride) {
         final boolean hasPrefix = pValues != null;
         final boolean hasSuffix = sValues != null;
+        final boolean hasModifier = mValues != null;
         if (pValues == null) { pValues = new HashMap<String, Double>(); pText = new HashMap<String, String>(); }
         if (sValues == null) { sValues = new HashMap<String, Double>(); sText = new HashMap<String, String>(); }
+        if (mValues == null) { mValues = new HashMap<String, Double>(); mText = new HashMap<String, String>(); }
 
         final double pfxPct = get(pValues, "lootRandomizerJitter");
         final double sfxPct = get(sValues, "lootRandomizerJitter");
-        final double affixScaleAdd = get(pValues, "lootRandomizerScale") + get(sValues, "lootRandomizerScale");
+        final double modPct = get(mValues, "lootRandomizerJitter");
+        final double affixScaleAdd = get(pValues, "lootRandomizerScale") + get(sValues, "lootRandomizerScale")
+                + get(mValues, "lootRandomizerScale");
         final double sp = scalePercentOverride != null ? scalePercentOverride.doubleValue()
                 : get(values, "attributeScalePercent") + affixScaleAdd;
 
@@ -486,15 +500,16 @@ public final class ItemStatEngine {
                     }
                     String minF = e.field + "Min", maxF = e.field + "Max", chF = e.field + "Chance";
                     if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
-                            || has(sValues, minF) || has(sValues, maxF))) break;
+                            || has(sValues, minF) || has(sValues, maxF) || has(mValues, minF)
+                            || has(mValues, maxF))) break;
                     earlyDrawer.draw();
                     double[] acc = { 0.0, 0.0 }; // fMin, fSpread
                     boolean anyDrawn = false;
-                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
-                    boolean[] active = { true, hasPrefix, hasSuffix };
-                    boolean[] isBase = { true, false, false };
-                    for (int i = 0; i < 3; i++) {
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
+                    boolean[] isBase = { true, false, false, false };
+                    for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
                         if (!has(src, minF) && !has(src, maxF)) continue;
@@ -502,7 +517,7 @@ public final class ItemStatEngine {
                         double mn = get(src, minF), mx = get(src, maxF);
                         double jMn = Jitter.charJitter(mn, pcts[i], rng);
                         double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
-                        if ((hasPrefix || hasSuffix) && has(src, chF)) {
+                        if ((hasPrefix || hasSuffix || hasModifier) && has(src, chF)) {
                             double sMin = Jitter.applyScale(jMn, sp);
                             double sMax = trunc(sMin + jSpread);
                             sMin = trunc(sMin);
@@ -524,21 +539,22 @@ public final class ItemStatEngine {
                     String minF = e.field + "Min", maxF = e.field + "Max", durF = e.field + "DurationMin", chF = e.field + "Chance";
                     if (has(values, minF) && !has(values, durF)) break;
                     if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
-                            || has(sValues, minF) || has(sValues, maxF))) break;
+                            || has(sValues, minF) || has(sValues, maxF) || has(mValues, minF)
+                            || has(mValues, maxF))) break;
                     earlyDrawer.draw();
                     double[] acc = { 0.0, 0.0 };
                     boolean anyDrawn = false;
-                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
-                    boolean[] active = { true, hasPrefix, hasSuffix };
-                    for (int i = 0; i < 3; i++) {
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
+                    for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
                         if (!has(src, minF) && !has(src, maxF)) continue;
                         double mn = get(src, minF), mx = get(src, maxF);
                         double jMn = Jitter.charJitter(mn, pcts[i], rng);
                         double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
-                        if ((hasPrefix || hasSuffix) && has(src, chF)) {
+                        if ((hasPrefix || hasSuffix || hasModifier) && has(src, chF)) {
                             double sMin = Jitter.applyScale(jMn, sp);
                             double sMax = trunc(sMin + jSpread);
                             sMin = trunc(sMin);
@@ -559,13 +575,14 @@ public final class ItemStatEngine {
                 case RETALFLAT: {
                     String minF = e.field + "Min", maxF = e.field + "Max";
                     if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
-                            || has(sValues, minF) || has(sValues, maxF))) break;
+                            || has(sValues, minF) || has(sValues, maxF) || has(mValues, minF)
+                            || has(mValues, maxF))) break;
                     earlyDrawer.draw();
                     double rMin = 0.0, rSpread = 0.0;
-                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
-                    boolean[] active = { true, hasPrefix, hasSuffix };
-                    for (int i = 0; i < 3; i++) {
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
+                    for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
                         if (!has(src, minF) && !has(src, maxF)) continue;
@@ -581,12 +598,13 @@ public final class ItemStatEngine {
                 case RETALREFLEX:
                 case OFFREFLEX: {
                     String minF = e.field + "Min";
-                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
                     if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
 
                     result.put(minF, e.kind == Kind.RETALREFLEX ? tot : roundAway(tot));
                     String[] comps = e.kind == Kind.RETALDUR ? new String[] { "DurationMin", "Chance" } : new String[] { "Chance" };
@@ -595,6 +613,7 @@ public final class ItemStatEngine {
                         if (has(values, cf)) result.put(cf, get(values, cf));
                         else if (has(pValues, cf)) result.put(cf, get(pValues, cf));
                         else if (has(sValues, cf)) result.put(cf, get(sValues, cf));
+                        else if (has(mValues, cf)) result.put(cf, get(mValues, cf));
                     }
                     break;
                 }
@@ -602,13 +621,13 @@ public final class ItemStatEngine {
                     String sfx = e.field.endsWith("2") ? "2" : "";
                     String inKey = "conversionInType" + sfx, outKey = "conversionOutType" + sfx;
                     Map<String, Double> acc = new LinkedHashMap<String, Double>();
-                    Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                    Map<String, String>[] texts = asTextArray(text, pText, sText);
-                    double[] pcts = { baseJitterPct, pfxPct, sfxPct };
-                    boolean[] active = { true, hasPrefix, hasSuffix };
+                    Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                    Map<String, String>[] texts = asTextArray(text, pText, sText, mText);
+                    double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
+                    boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
                     String firstKey = null;
                     int distinct = 0;
-                    for (int i = 0; i < 3; i++) {
+                    for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         double v = get(srcs[i], e.field);
                         String inType = texts[i].get(inKey);
@@ -626,60 +645,65 @@ public final class ItemStatEngine {
                 }
                 case LEECH: {
                     String minF = e.field + "Min";
-                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
                     if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
                     result.put(minF, tot);
                     break;
                 }
                 case OFFSLOW: {
                     String minF = e.field + "Min";
-                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
                     if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
                     result.put(minF, e.scales ? Jitter.applyScale(tot, sp) : roundAway(tot));
                     for (String comp : new String[] { "DurationMin", "Chance" }) {
                         String cf = e.field + comp;
                         if (has(values, cf)) result.put(cf, get(values, cf));
                         else if (has(pValues, cf)) result.put(cf, get(pValues, cf));
                         else if (has(sValues, cf)) result.put(cf, get(sValues, cf));
+                        else if (has(mValues, cf)) result.put(cf, get(mValues, cf));
                     }
                     break;
                 }
                 case OFFREDUC: {
                     String minF = e.field + "Min", durF = e.field + "DurationMin";
-                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF))) break;
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
                     if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
+                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
                     result.put(minF, tot);
                     if (has(values, durF)) result.put(durF, get(values, durF));
                     else if (has(pValues, durF)) result.put(durF, get(pValues, durF));
                     else if (has(sValues, durF)) result.put(durF, get(sValues, durF));
+                    else if (has(mValues, durF)) result.put(durF, get(mValues, durF));
                     break;
                 }
                 default: {
                     String f = e.field;
-                    if (!(has(values, f) || has(pValues, f) || has(sValues, f))) break;
+                    if (!(has(values, f) || has(pValues, f) || has(sValues, f) || has(mValues, f))) break;
                     if (e.kind != Kind.CHAR) earlyDrawer.draw();
-                    double pv = get(pValues, f), sv = get(sValues, f), bv = get(values, f);
+                    double pv = get(pValues, f), sv = get(sValues, f), mv = get(mValues, f), bv = get(values, f);
                     if (e.kind == Kind.DMG && handledDur.contains(f)) break;
                     if (e.kind == Kind.DMG && f.startsWith("offensiveSlow") && f.endsWith("Modifier") && !f.endsWith("DurationModifier")) {
                         String durF = f.substring(0, f.length() - "Modifier".length()) + "DurationModifier";
                         if (has(values, durF) || has(pValues, durF) || has(sValues, durF)) {
                             double vTot = 0.0, dTot = 0.0;
-                            Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                            double[] pcts = { baseJitterPct, pfxPct, sfxPct };
-                            boolean[] active = { true, hasPrefix, hasSuffix };
-                            for (int i = 0; i < 3; i++) {
+                            Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                            double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
+                            boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
+                            for (int i = 0; i < 4; i++) {
                                 if (!active[i]) continue;
                                 vTot += Jitter.charJitter(get(srcs[i], f), pcts[i], rng);
                                 dTot += Jitter.charJitter(get(srcs[i], durF), pcts[i], rng);
@@ -690,16 +714,18 @@ public final class ItemStatEngine {
                             break;
                         }
                     }
-                    double pj, sj, bj;
+                    double pj, sj, mj, bj;
                     if (e.kind == Kind.SKILL) {
                         boolean early = SKILL_EARLY.contains(f) && (pfxHasSkill || sfxHasSkill);
                         if (early) {
+                            mj = hasModifier ? Jitter.skillJitter(mv, modPct, rng) : 0.0;
                             bj = Jitter.skillJitter(bv, baseJitterPct, rng);
-                            result.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0) + bj);
+                            result.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0) + mj + bj);
                             break;
                         }
                         pj = hasPrefix ? Jitter.skillJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.skillJitter(sv, sfxPct, rng) : 0.0;
+                        mj = hasModifier ? Jitter.skillJitter(mv, modPct, rng) : 0.0;
                         bj = Jitter.skillJitter(bv, baseJitterPct, rng);
                     } else if (e.kind == Kind.DMG || e.kind == Kind.DEF || e.kind == Kind.RETALMOD) {
                         // DMG, DEF AND RETALMOD draw base FIRST, then prefix, then suffix (the
@@ -708,18 +734,20 @@ public final class ItemStatEngine {
                         bj = Jitter.charJitter(bv, baseJitterPct, rng);
                         pj = hasPrefix ? Jitter.charJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;
+                        mj = hasModifier ? Jitter.charJitter(mv, modPct, rng) : 0.0;
                     } else {
                         pj = hasPrefix ? Jitter.charJitter(pv, pfxPct, rng) : 0.0;
                         sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;
+                        mj = hasModifier ? Jitter.charJitter(mv, modPct, rng) : 0.0;
                         bj = Jitter.charJitter(bv, baseJitterPct, rng);
                     }
-                    if (MODIFIER_CHANCE_SPLIT_FIELDS.contains(f) && (hasPrefix || hasSuffix)) {
+                    if (MODIFIER_CHANCE_SPLIT_FIELDS.contains(f) && (hasPrefix || hasSuffix || hasModifier)) {
                         String chF = f + "Chance";
                         double tot = 0.0;
                         boolean any = false;
-                        Map<String, Double>[] srcs = asArray(values, pValues, sValues);
-                        double[] js = { bj, pj, sj };
-                        for (int i = 0; i < 3; i++) {
+                        Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                        double[] js = { bj, pj, sj, mj };
+                        for (int i = 0; i < 4; i++) {
                             Map<String, Double> src = srcs[i];
                             if (!has(src, f)) continue;
                             if (has(src, chF) && get(src, chF) > 0) {
@@ -732,7 +760,7 @@ public final class ItemStatEngine {
                         if (any) result.put(f, e.scales ? Jitter.applyScale(tot, sp) : tot);
                         break;
                     }
-                    double total = pj + sj + bj;
+                    double total = pj + sj + mj + bj;
                     result.put(f, e.scales ? Jitter.applyScale(total, sp) : total);
                     break;
                 }
@@ -743,12 +771,14 @@ public final class ItemStatEngine {
         Set<String> allFields = new HashSet<String>(values.keySet());
         allFields.addAll(pValues.keySet());
         allFields.addAll(sValues.keySet());
+        allFields.addAll(mValues.keySet());
         for (String field : allFields) {
             if (result.containsKey(field)) continue;
             if (isFixed(field) && startsWithAny(field, STAT_PREFIXES)) {
                 if (has(values, field)) result.put(field, get(values, field));
                 else if (has(pValues, field)) result.put(field, get(pValues, field));
                 else if (has(sValues, field)) result.put(field, get(sValues, field));
+                else if (has(mValues, field)) result.put(field, get(mValues, field));
             } else if (isConcerning(field)) {
                 unmodeled.add(field);
             }
@@ -760,13 +790,15 @@ public final class ItemStatEngine {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Double>[] asArray(Map<String, Double> a, Map<String, Double> b, Map<String, Double> c) {
-        return new Map[] { a, b, c };
+    private static Map<String, Double>[] asArray(Map<String, Double> a, Map<String, Double> b,
+                                                 Map<String, Double> c, Map<String, Double> d) {
+        return new Map[] { a, b, c, d };
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, String>[] asTextArray(Map<String, String> a, Map<String, String> b, Map<String, String> c) {
-        return new Map[] { a, b, c };
+    private static Map<String, String>[] asTextArray(Map<String, String> a, Map<String, String> b,
+                                                     Map<String, String> c, Map<String, String> d) {
+        return new Map[] { a, b, c, d };
     }
 
     /** Encapsulates the deferred "affix skill fields draw early" step so it can fire once, lazily. */

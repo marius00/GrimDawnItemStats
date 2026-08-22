@@ -31,7 +31,7 @@ var baseStats = new Dictionary<string, string>
 };
 
 IReadOnlyList<Calculator.StatEntry> stats =
-    Calculator.Calculate(baseStats, prefix: null, suffix: null, seed: 63768175);
+    Calculator.Calculate(baseStats, prefix: null, suffix: null, seed: 63768175, modifier: null);
 
 foreach (var s in stats)
     Console.WriteLine($"{s.Field} = {s.Value}");

@@ -197,8 +197,10 @@ public final class ItemStatEngine {
     private static final Set<String> SKILL_EARLY = new java.util.LinkedHashSet<String>(Arrays.asList(
         "skillCooldownReduction", "skillManaCostReduction"));
 
+    // offensiveTotalDamageModifier (+% All Damage) DOES take attributeScalePercent: checked in game on five
+    // items (e.g. Preserver Crest, scale 40: record 37 -> 51). Only crit damage stays unscaled.
     private static final Set<String> NON_SCALING = new HashSet<String>(Arrays.asList(
-        "offensiveCritDamageModifier", "offensiveTotalDamageModifier"));
+        "offensiveCritDamageModifier"));
 
     private static final Set<String> FIXED = new HashSet<String>(Arrays.asList(
         "characterBaseAttackSpeed", "characterManaRegen", "characterConstitution", "characterAttackSpeed",
@@ -225,17 +227,34 @@ public final class ItemStatEngine {
         List<OrderEntry> order = new ArrayList<OrderEntry>();
         for (String f : CHAR) order.add(new OrderEntry(Kind.CHAR, f, false));
         for (String f : FLAT) order.add(new OrderEntry(Kind.FLAT, f, true));
+        // Rolled stats that sit outside the type tables. Each slot was measured in game against
+        // tooltips of 56 test items (all rolled values reproduced); the kind says how it rolls.
+        // % of current life (Min/Max pair, scaled), after the flat damage pairs.
+        order.add(new OrderEntry(Kind.FLAT, "offensivePercentCurrentLife", true));
         for (String f : SLOWFLAT) order.add(new OrderEntry(Kind.SLOWFLAT, f, true));
+        // Energy burn (one value, scaled), after the flat damage-over-time pairs.
+        order.add(new OrderEntry(Kind.OFFSLOW, "offensiveManaBurnDrain", true));
         for (String f : DMG) order.add(new OrderEntry(Kind.DMG, f, !NON_SCALING.contains(f)));
         for (String f : LEECH) order.add(new OrderEntry(Kind.LEECH, f, false));
         for (String f : OFFREFLEX) order.add(new OrderEntry(Kind.OFFREFLEX, f, false));
+        // Confuse target (seconds, Min/Max pair, unscaled) and +% stun duration (scaled).
+        order.add(new OrderEntry(Kind.RETALFLAT, "offensiveConfusion", false));
+        order.add(new OrderEntry(Kind.DMG, "offensiveStunModifier", true));
         for (int i = 0; i < OFFSLOW_FIELD.length; i++) order.add(new OrderEntry(Kind.OFFSLOW, OFFSLOW_FIELD[i], OFFSLOW_SCALED[i]));
+        // Reduced target's armour (one value, unscaled; duration and chance fixed).
+        order.add(new OrderEntry(Kind.OFFREDUC, "offensiveSlowDefensiveReduction", false));
         for (String f : OFFREDUC) order.add(new OrderEntry(Kind.OFFREDUC, f, false));
+        // Target fumble (one value, unscaled; duration fixed).
+        order.add(new OrderEntry(Kind.OFFREFLEX, "offensiveFumble", false));
         for (String f : RETALFLAT) order.add(new OrderEntry(Kind.RETALFLAT, f, false));
         for (String f : RETALDUR) order.add(new OrderEntry(Kind.RETALDUR, f, false));
+        // Energy leech retaliation over time (per-second value rolled, duration fixed).
+        order.add(new OrderEntry(Kind.RETALDUR, "retaliationSlowManaLeach", false));
         for (String f : RETALMOD) order.add(new OrderEntry(Kind.RETALMOD, f, false));
         for (String f : RETALDUR_PCT) order.add(new OrderEntry(Kind.RETALDUR, f, false));
         for (String f : RETALREFLEX) order.add(new OrderEntry(Kind.RETALREFLEX, f, false));
+        // Terrify retaliation (seconds, unscaled).
+        order.add(new OrderEntry(Kind.RETALREFLEX, "retaliationFear", false));
         for (String f : DEF) order.add(new OrderEntry(Kind.DEF, f, false));
         for (String f : RETAL_DAMAGE_MULT_POST_DEF) order.add(new OrderEntry(Kind.RETALMOD, f, false));
         for (String f : CONV) order.add(new OrderEntry(Kind.CONV, f, false));
@@ -601,10 +620,27 @@ public final class ItemStatEngine {
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
+                    String maxF = e.field + "Max";
+                    if (e.kind == Kind.OFFREFLEX && (has(values, maxF) || has(pValues, maxF) || has(sValues, maxF) || has(mValues, maxF))) {
+                        // A Min/Max pair (e.g. Malkadarr's Dreadblade, freeze 1-2 s): each source rolls its min and then
+                        // its spread, as for flat damage, so the upper end is rolled rather than copied from the record.
+                        double spread = 0.0;
+                        Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                        double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
+                        boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
+                        for (int i = 0; i < 4; i++) {
+                            if (!active[i] || !has(srcs[i], minF)) continue;
+                            double mn = get(srcs[i], minF);
+                            tot += Jitter.charJitter(mn, pcts[i], rng);
+                            spread += Jitter.charJitter(Math.max(0.0, get(srcs[i], maxF) - mn), pcts[i], rng);
+                        }
+                        result.put(maxF, roundAway(tot) + roundAway(spread));
+                    } else {
                     if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
                     if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
                     if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
                     if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
+                    }
 
                     result.put(minF, e.kind == Kind.RETALREFLEX ? tot : roundAway(tot));
                     String[] comps = e.kind == Kind.RETALDUR ? new String[] { "DurationMin", "Chance" } : new String[] { "Chance" };

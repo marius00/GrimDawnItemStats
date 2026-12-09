@@ -250,10 +250,11 @@ public static class ItemStatEngine
     // field draws at the deferred Skill position, like the base record's own skill fields.
     private static readonly string[] SkillEarly = { "skillCooldownReduction", "skillManaCostReduction" };
 
-    // crit/total damage modifiers do NOT take item scale.
+    // Crit damage does NOT take item scale. offensiveTotalDamageModifier (+% All Damage) DOES:
+    // checked in game on five items (e.g. Preserver Crest, scale 40: record 37 -> 51).
     private static readonly HashSet<string> NonScaling = new(StringComparer.Ordinal)
     {
-        "offensiveCritDamageModifier", "offensiveTotalDamageModifier",
+        "offensiveCritDamageModifier",
     };
 
     private static readonly List<OrderEntry> Order = BuildOrder();
@@ -266,17 +267,34 @@ public static class ItemStatEngine
         var order = new List<OrderEntry>();
         foreach (var f in Char) order.Add(new(Kind.Char, f, false));
         foreach (var f in Flat) order.Add(new(Kind.Flat, f, true));
+        // Rolled stats that sit outside the type tables. Each slot was measured in game against
+        // tooltips of 56 test items (all rolled values reproduced); the kind says how it rolls.
+        // % of current life (Min/Max pair, scaled), after the flat damage pairs.
+        order.Add(new(Kind.Flat, "offensivePercentCurrentLife", true));
         foreach (var f in SlowFlat) order.Add(new(Kind.SlowFlat, f, true));
+        // Energy burn (one value, scaled), after the flat damage-over-time pairs.
+        order.Add(new(Kind.OffSlow, "offensiveManaBurnDrain", true));
         foreach (var f in Dmg) order.Add(new(Kind.Dmg, f, !NonScaling.Contains(f)));
         foreach (var f in Leech) order.Add(new(Kind.Leech, f, false));        // no scale
         foreach (var f in OffReflex) order.Add(new(Kind.OffReflex, f, false)); // crowd control, no scale
+        // Confuse target (seconds, Min/Max pair, unscaled) and +% stun duration (scaled).
+        order.Add(new(Kind.RetalFlat, "offensiveConfusion", false));
+        order.Add(new(Kind.Dmg, "offensiveStunModifier", true));
         foreach (var (f, scaled) in OffSlow) order.Add(new(Kind.OffSlow, f, scaled)); // speed scales, ability does not
+        // Reduced target's armour (one value, unscaled; duration and chance fixed).
+        order.Add(new(Kind.OffReduc, "offensiveSlowDefensiveReduction", false));
         foreach (var f in OffReduc) order.Add(new(Kind.OffReduc, f, false));  // no scale
+        // Target fumble (one value, unscaled; duration fixed).
+        order.Add(new(Kind.OffReflex, "offensiveFumble", false));
         foreach (var f in RetalFlat) order.Add(new(Kind.RetalFlat, f, false));
         foreach (var f in RetalDur) order.Add(new(Kind.RetalDur, f, false));
+        // Energy leech retaliation over time (per-second value rolled, duration fixed).
+        order.Add(new(Kind.RetalDur, "retaliationSlowManaLeach", false));
         foreach (var f in RetalMod) order.Add(new(Kind.RetalMod, f, false));
         foreach (var f in RetalDurPct) order.Add(new(Kind.RetalDur, f, false));
         foreach (var f in RetalReflex) order.Add(new(Kind.RetalReflex, f, false));
+        // Terrify retaliation (seconds, unscaled).
+        order.Add(new(Kind.RetalReflex, "retaliationFear", false));
         foreach (var f in Def) order.Add(new(Kind.Def, f, false));
         foreach (var f in RetalDamageMultPostDef) order.Add(new(Kind.RetalMod, f, false));
         foreach (var f in Conv) order.Add(new(Kind.Conv, f, false));
@@ -722,10 +740,30 @@ public static class ItemStatEngine
                     if (!present) break;
                     DrawSkillEarly();
                     double tot = 0.0;
-                    if (values.TryGetValue(minF, out var bmn)) tot += Jitter.Char(bmn, baseJitterPct, rng);
-                    if (hasPrefix && pValues.TryGetValue(minF, out var pmn)) tot += Jitter.Char(pmn, pfxPct, rng);
-                    if (hasSuffix && sValues.TryGetValue(minF, out var smn)) tot += Jitter.Char(smn, sfxPct, rng);
-                    if (hasModifier && mValues.TryGetValue(minF, out var mmn)) tot += Jitter.Char(mmn, modPct, rng);
+                    string maxF = e.Field + "Max";
+                    if (e.Kind == Kind.OffReflex && (values.ContainsKey(maxF) || pValues.ContainsKey(maxF) || sValues.ContainsKey(maxF) || mValues.ContainsKey(maxF)))
+                    {
+                        // A Min/Max pair (e.g. Malkadarr's Dreadblade, freeze 1-2 s): each source rolls its min
+                        // and then its spread, as for flat damage, so the upper end is rolled rather than
+                        // copied from the record.
+                        double spread = 0.0;
+                        var srcs = new[] { (values, baseJitterPct, true), (pValues, pfxPct, hasPrefix), (sValues, sfxPct, hasSuffix), (mValues, modPct, hasModifier) };
+                        foreach (var (src, pct, active) in srcs)
+                        {
+                            if (!active || !src.TryGetValue(minF, out var mn)) continue;
+                            tot += Jitter.Char(mn, pct, rng);
+                            double mx = src.TryGetValue(maxF, out var m) ? m : 0.0;
+                            spread += Jitter.Char(Math.Max(0.0, mx - mn), pct, rng);
+                        }
+                        result[maxF] = Math.Round(tot, MidpointRounding.AwayFromZero) + Math.Round(spread, MidpointRounding.AwayFromZero);
+                    }
+                    else
+                    {
+                        if (values.TryGetValue(minF, out var bmn)) tot += Jitter.Char(bmn, baseJitterPct, rng);
+                        if (hasPrefix && pValues.TryGetValue(minF, out var pmn)) tot += Jitter.Char(pmn, pfxPct, rng);
+                        if (hasSuffix && sValues.TryGetValue(minF, out var smn)) tot += Jitter.Char(smn, sfxPct, rng);
+                        if (hasModifier && mValues.TryGetValue(minF, out var mmn)) tot += Jitter.Char(mmn, modPct, rng);
+                    }
 
                     result[minF] = e.Kind == Kind.RetalReflex ? tot : Math.Round(tot, MidpointRounding.AwayFromZero);
                     foreach (var comp in e.Kind == Kind.RetalDur ? new[] { "DurationMin", "Chance" } : new[] { "Chance" })

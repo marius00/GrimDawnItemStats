@@ -147,7 +147,9 @@ const SKILL = [
 const SKILL_EARLY = new Set(['skillCooldownReduction', 'skillManaCostReduction']);
 
 // crit/total damage modifiers do NOT take item scale.
-const NON_SCALING = new Set(['offensiveCritDamageModifier', 'offensiveTotalDamageModifier']);
+// offensiveTotalDamageModifier (+% All Damage) DOES take attributeScalePercent: checked in game on five
+// items (e.g. Preserver Crest, scale 40: record 37 -> 51). Only crit damage stays unscaled.
+const NON_SCALING = new Set(['offensiveCritDamageModifier']);
 
 const FIXED = new Set([
   'characterBaseAttackSpeed', 'characterManaRegen', 'characterConstitution', 'characterAttackSpeed',
@@ -172,17 +174,34 @@ function buildOrder() {
   const order = [];
   for (const f of CHAR) order.push({ kind: 'Char', field: f, scales: false });
   for (const f of FLAT) order.push({ kind: 'Flat', field: f, scales: true });
+  // Rolled stats that sit outside the type tables. Each slot was measured in game against
+  // tooltips of 56 test items (all rolled values reproduced); the kind says how it rolls.
+  // % of current life (Min/Max pair, scaled), after the flat damage pairs.
+  order.push({ kind: 'Flat', field: 'offensivePercentCurrentLife', scales: true });
   for (const f of SLOWFLAT) order.push({ kind: 'SlowFlat', field: f, scales: true });
+  // Energy burn (one value, scaled), after the flat damage-over-time pairs.
+  order.push({ kind: 'OffSlow', field: 'offensiveManaBurnDrain', scales: true });
   for (const f of DMG) order.push({ kind: 'Dmg', field: f, scales: !NON_SCALING.has(f) });
   for (const f of LEECH) order.push({ kind: 'Leech', field: f, scales: false });
   for (const f of OFFREFLEX) order.push({ kind: 'OffReflex', field: f, scales: false });
+  // Confuse target (seconds, Min/Max pair, unscaled) and +% stun duration (scaled).
+  order.push({ kind: 'RetalFlat', field: 'offensiveConfusion', scales: false });
+  order.push({ kind: 'Dmg', field: 'offensiveStunModifier', scales: true });
   for (const [f, scaled] of OFFSLOW) order.push({ kind: 'OffSlow', field: f, scales: scaled });
+  // Reduced target's armour (one value, unscaled; duration and chance fixed).
+  order.push({ kind: 'OffReduc', field: 'offensiveSlowDefensiveReduction', scales: false });
   for (const f of OFFREDUC) order.push({ kind: 'OffReduc', field: f, scales: false });
+  // Target fumble (one value, unscaled; duration fixed).
+  order.push({ kind: 'OffReflex', field: 'offensiveFumble', scales: false });
   for (const f of RETALFLAT) order.push({ kind: 'RetalFlat', field: f, scales: false });
   for (const f of RETALDUR) order.push({ kind: 'RetalDur', field: f, scales: false });
+  // Energy leech retaliation over time (per-second value rolled, duration fixed).
+  order.push({ kind: 'RetalDur', field: 'retaliationSlowManaLeach', scales: false });
   for (const f of RETALMOD) order.push({ kind: 'RetalMod', field: f, scales: false });
   for (const f of RETALDUR_PCT) order.push({ kind: 'RetalDur', field: f, scales: false });
   for (const f of RETALREFLEX) order.push({ kind: 'RetalReflex', field: f, scales: false });
+  // Terrify retaliation (seconds, unscaled).
+  order.push({ kind: 'RetalReflex', field: 'retaliationFear', scales: false });
   for (const f of DEF) order.push({ kind: 'Def', field: f, scales: false });
   for (const f of RETAL_DAMAGE_MULT_POST_DEF) order.push({ kind: 'RetalMod', field: f, scales: false });
   for (const f of CONV) order.push({ kind: 'Conv', field: f, scales: false });
@@ -472,10 +491,25 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
         drawSkillEarly();
         let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
-        if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
-        if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
-        if (hasModifier && has(mValues, minF)) tot += jitterChar(mValues[minF], modPct, rng);
+        const maxF = e.field + 'Max';
+        if (e.kind === 'OffReflex' && (has(values, maxF) || has(pValues, maxF) || has(sValues, maxF) || has(mValues, maxF))) {
+          // A Min/Max pair (e.g. Malkadarr's Dreadblade, freeze 1-2 s): each source rolls its min and then
+          // its spread, as for flat damage, so the upper end is rolled rather than copied from the record.
+          let spread = 0.0;
+          const srcs = [[values, baseJitterPercent, true], [pValues, pfxPct, hasPrefix], [sValues, sfxPct, hasSuffix], [mValues, modPct, hasModifier]];
+          for (const [src, pct, active] of srcs) {
+            if (!active || !has(src, minF)) continue;
+            const mn = src[minF];
+            tot += jitterChar(mn, pct, rng);
+            spread += jitterChar(Math.max(0.0, (has(src, maxF) ? src[maxF] : 0) - mn), pct, rng);
+          }
+          result[maxF] = roundAway(tot) + roundAway(spread);
+        } else {
+          if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
+          if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
+          if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
+          if (hasModifier && has(mValues, minF)) tot += jitterChar(mValues[minF], modPct, rng);
+        }
 
         result[minF] = e.kind === 'RetalReflex' ? tot : roundAway(tot);
         const comps = e.kind === 'RetalDur' ? ['DurationMin', 'Chance'] : ['Chance'];

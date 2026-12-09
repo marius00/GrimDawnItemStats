@@ -31,29 +31,50 @@ function affixJitter(affix) {
  * @param {number} seed  The item's seed.
  * @param {Object<string,string>|null} [modifier] Modifier (blacksmith bonus) fields, or null.
  * @returns {Array<{field: string, value: number}>} Rolled stats in draw order.
+ *
+ * Two kinds of entry carry more than a value: a "N% Chance of ..." proc that stays on its own line
+ * (`chance` set; `field` is the stat's base name, e.g. `offensiveSlowPhysical`, `value` its rolled
+ * minimum — per second for damage over time — `max` its rolled maximum when it differs,
+ * `durationMin` its duration in seconds when it has one); and a damage conversion (`inType` and
+ * `outType` set). An item can convert more than one pair of damage types under the same field; each
+ * pair is its own entry, the first under the plain field as before.
  */
 export function calculate(baseStats, prefix, suffix, seed, modifier = null) {
   if (baseStats == null) throw new Error('baseStats is required');
 
-  const { stats, procLines } = compute(baseStats, seed, prefix ?? null, suffix ?? null, modifier ?? null);
+  const { stats, procLines, conversionLines } = compute(baseStats, seed, prefix ?? null, suffix ?? null, modifier ?? null);
 
   const entries = [];
   const emitted = new Set();
+  const conversions = new Map();
+  for (const c of conversionLines ?? []) {
+    if (!conversions.has(c.field)) conversions.set(c.field, []);
+    conversions.get(c.field).push(c);
+  }
+  // A plain stat, or for a conversion field one entry per damage-type pair, first pair first.
+  const add = (key, value) => {
+    const pairs = conversions.get(key);
+    if (pairs && pairs.length) {
+      for (const c of pairs) entries.push({ field: key, value: c.value, inType: c.inType, outType: c.outType });
+    } else {
+      entries.push({ field: key, value });
+    }
+  };
 
   for (const key of DRAW_ORDER_KEYS)
     if (Object.prototype.hasOwnProperty.call(stats, key) && !emitted.has(key)) {
       emitted.add(key);
-      entries.push({ field: key, value: stats[key] });
+      add(key, stats[key]);
     }
 
   for (const key of Object.keys(stats))
     if (!emitted.has(key)) {
       emitted.add(key);
-      entries.push({ field: key, value: stats[key] });
+      add(key, stats[key]);
     }
 
   for (const p of procLines)
-    if (p.min != null) entries.push({ field: p.field, value: p.min });
+    if (p.min != null) entries.push({ field: p.field, value: p.min, chance: p.chance, max: p.max, durationMin: p.durationMin });
 
   return entries;
 }

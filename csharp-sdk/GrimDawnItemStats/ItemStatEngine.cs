@@ -40,10 +40,18 @@ public static class ItemStatEngine
     /// approximate when this is non-empty.</param>
     /// <param name="ProcLines">Separate proc lines split off from the merged totals (see
     /// <see cref="ProcLine"/>).</param>
+    /// <summary>
+    /// One damage conversion. An item can convert more than one kind of damage under the same field
+    /// (the base's Physical to Cold and an affix's Physical to Acid), and the game shows each pair as
+    /// its own line. Sources with the same pair sum into one.
+    /// </summary>
+    public readonly record struct ConversionLine(string Field, string InType, string OutType, double Value);
+
     public sealed record Result(
         IReadOnlyDictionary<string, double> Stats,
         IReadOnlyList<string> UnmodeledFields,
-        IReadOnlyList<ProcLine>? ProcLines = null);
+        IReadOnlyList<ProcLine>? ProcLines = null,
+        IReadOnlyList<ConversionLine>? ConversionLines = null);
 
     private const double BaseJitterPercent = 20.0;
 
@@ -467,6 +475,7 @@ public static class ItemStatEngine
     {
         var merged = new Dictionary<string, double>(StringComparer.Ordinal);
         var procLines = new List<ProcLine>();
+        var conversionLines = new List<ConversionLine>();
         var unmodeled = new List<string>();
 
         foreach (var source in sources)
@@ -485,12 +494,13 @@ public static class ItemStatEngine
                     merged[kv.Key] = merged.GetValueOrDefault(kv.Key) + kv.Value;
             }
             if (one.ProcLines is { Count: > 0 }) procLines.AddRange(one.ProcLines);
+            if (one.ConversionLines is { Count: > 0 }) conversionLines.AddRange(one.ConversionLines);
             foreach (var f in one.UnmodeledFields)
                 if (!unmodeled.Contains(f)) unmodeled.Add(f);
         }
 
         unmodeled.Sort(StringComparer.Ordinal);
-        return new Result(merged, unmodeled, procLines);
+        return new Result(merged, unmodeled, procLines, conversionLines);
     }
 
     /// <summary>Strips the <c>pet</c> field-name prefix the game database applies to every field of
@@ -549,9 +559,69 @@ public static class ItemStatEngine
 
         var rng = new MinstdRandom(seed);
         var result = new Dictionary<string, double>(StringComparer.Ordinal);
-        var affixPairFields = new List<string>();
         var procLines = new List<ProcLine>();
+        var conversionLines = new List<ConversionLine>();
+        // Chance fields whose sources went onto their own "N% Chance of ..." lines: not echoed.
+        var splitChance = new HashSet<string>(StringComparer.Ordinal);
         var handledDur = new HashSet<string>(StringComparer.Ordinal);
+
+        // Each source's jittered value for a single-value field, drawn base, prefix, suffix,
+        // modifier; NaN for a source that does not carry it (and so draws nothing).
+        double[] DrawParts(string key)
+        {
+            var parts = new[] { double.NaN, double.NaN, double.NaN, double.NaN };
+            if (values.TryGetValue(key, out var b)) parts[0] = Jitter.Char(b, baseJitterPct, rng);
+            if (hasPrefix && pValues.TryGetValue(key, out var pv)) parts[1] = Jitter.Char(pv, pfxPct, rng);
+            if (hasSuffix && sValues.TryGetValue(key, out var sv)) parts[2] = Jitter.Char(sv, sfxPct, rng);
+            if (hasModifier && mValues.TryGetValue(key, out var mv)) parts[3] = Jitter.Char(mv, modPct, rng);
+            return parts;
+        }
+
+        Dictionary<string, double>[] Sources() => new[] { values, pValues, sValues, mValues };
+
+        // True when a "N% Chance of ..." source sits beside another source of the same stat. The
+        // game shows the chance source on its own line then, never added into the other's figure:
+        // measured in game on a Maleficus whose prefix gives 13 Reduced target's Resistances and
+        // whose suffix gives an 8% Chance of 23 (two lines, not 36).
+        bool ChanceSplits(string field, double[] parts)
+        {
+            var srcs = Sources();
+            int n = 0, c = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                if (double.IsNaN(parts[i])) continue;
+                n++;
+                if (srcs[i].GetValueOrDefault(field + "Chance", 0.0) > 0) c++;
+            }
+            return n >= 2 && c > 0;
+        }
+
+        // Sums the sources' parts, except that when ChanceSplits holds each chance-bearing source
+        // becomes its own proc line (its value shaped as the total would be). Returns the total of
+        // the parts left, or null when none is left.
+        double? SplitChance(string field, double[] parts, Func<double, double> shape)
+        {
+            var srcs = Sources();
+            bool split = ChanceSplits(field, parts);
+            double tot = 0.0;
+            bool any = false;
+            for (int i = 0; i < 4; i++)
+            {
+                if (double.IsNaN(parts[i])) continue;
+                if (split && srcs[i].GetValueOrDefault(field + "Chance", 0.0) > 0)
+                {
+                    double? dur = srcs[i].TryGetValue(field + "DurationMin", out var d) ? d : null;
+                    procLines.Add(new ProcLine(field, shape(parts[i]), null, dur, srcs[i][field + "Chance"]));
+                    continue;
+                }
+                any = true;
+                tot += parts[i];
+            }
+            if (split) splitChance.Add(field + "Chance");
+            return any ? tot : null;
+        }
+
+        static double RoundAway(double v) => Math.Round(v, MidpointRounding.AwayFromZero);
 
         bool ScalarPresent(string f) => values.ContainsKey(f) || pValues.ContainsKey(f) || sValues.ContainsKey(f) || mValues.ContainsKey(f);
         bool isOffhand = text.TryGetValue("Class", out var itemCls) && itemCls == "WeaponArmor_Offhand";
@@ -709,19 +779,41 @@ public static class ItemStatEngine
                     // Same (min, spread) pair mechanism as Flat above, but retaliation never scales.
                     // Affix sources summed component-wise the same way as Flat.
                     double rMin = 0.0, rSpread = 0.0;
-                    void AccumulateRetal(Dictionary<string, double> src, double pct, bool active, bool isBase)
+                    var mins = new[] { double.NaN, double.NaN, double.NaN, double.NaN };
+                    var spreads = new double[4];
+                    void AccumulateRetal(int i, Dictionary<string, double> src, double pct, bool active)
                     {
                         if (!active) return;
                         bool hasMin = src.ContainsKey(minF), hasMax = src.ContainsKey(maxF);
                         if (!hasMin && !hasMax) return;
                         double mn = src.GetValueOrDefault(minF, 0.0), mx = src.GetValueOrDefault(maxF, 0.0);
-                        rMin += Jitter.Char(mn, pct, rng);
-                        rSpread += Jitter.Char(Math.Max(0.0, mx - mn), pct, rng);
+                        mins[i] = Jitter.Char(mn, pct, rng);
+                        spreads[i] = Jitter.Char(Math.Max(0.0, mx - mn), pct, rng);
                     }
-                    AccumulateRetal(values, baseJitterPct, true, true);
-                    AccumulateRetal(pValues, pfxPct, hasPrefix, false);
-                    AccumulateRetal(sValues, sfxPct, hasSuffix, false);
-                    AccumulateRetal(mValues, modPct, hasModifier, false);
+                    AccumulateRetal(0, values, baseJitterPct, true);
+                    AccumulateRetal(1, pValues, pfxPct, hasPrefix);
+                    AccumulateRetal(2, sValues, sfxPct, hasSuffix);
+                    AccumulateRetal(3, mValues, modPct, hasModifier);
+                    // A "N% Chance of ... Retaliation" source beside a plain one is its own line.
+                    bool split = ChanceSplits(e.Field, mins);
+                    bool anyPlain = false;
+                    var rsrcs = Sources();
+                    for (int i = 0; i < 4; i++)
+                    {
+                        if (double.IsNaN(mins[i])) continue;
+                        if (split && rsrcs[i].GetValueOrDefault(e.Field + "Chance", 0.0) > 0)
+                        {
+                            double pMin = Math.Truncate(mins[i]), pMax = Math.Truncate(mins[i] + spreads[i]);
+                            double? dur = rsrcs[i].TryGetValue(e.Field + "DurationMin", out var d) ? d : null;
+                            procLines.Add(new ProcLine(e.Field, pMin, pMax == pMin ? null : pMax, dur, rsrcs[i][e.Field + "Chance"]));
+                            continue;
+                        }
+                        anyPlain = true;
+                        rMin += mins[i];
+                        rSpread += spreads[i];
+                    }
+                    if (split) splitChance.Add(e.Field + "Chance");
+                    if (!anyPlain) break;
                     result[minF] = Math.Truncate(rMin);
                     result[maxF] = Math.Truncate(rMin + rSpread);
                     break;
@@ -759,16 +851,16 @@ public static class ItemStatEngine
                     }
                     else
                     {
-                        if (values.TryGetValue(minF, out var bmn)) tot += Jitter.Char(bmn, baseJitterPct, rng);
-                        if (hasPrefix && pValues.TryGetValue(minF, out var pmn)) tot += Jitter.Char(pmn, pfxPct, rng);
-                        if (hasSuffix && sValues.TryGetValue(minF, out var smn)) tot += Jitter.Char(smn, sfxPct, rng);
-                        if (hasModifier && mValues.TryGetValue(minF, out var mmn)) tot += Jitter.Char(mmn, modPct, rng);
+                        var t = SplitChance(e.Field, DrawParts(minF), e.Kind == Kind.RetalReflex ? v => v : RoundAway);
+                        if (t is null) break;
+                        tot = t.Value;
                     }
 
                     result[minF] = e.Kind == Kind.RetalReflex ? tot : Math.Round(tot, MidpointRounding.AwayFromZero);
                     foreach (var comp in e.Kind == Kind.RetalDur ? new[] { "DurationMin", "Chance" } : new[] { "Chance" })
                     {
                         string cf = e.Field + comp;
+                        if (splitChance.Contains(cf)) continue;
                         if (values.TryGetValue(cf, out var cv0)) result[cf] = cv0;           // fixed, 0 draws
                         else if (pValues.TryGetValue(cf, out var cv1)) result[cf] = cv1;
                         else if (sValues.TryGetValue(cf, out var cv2)) result[cf] = cv2;
@@ -803,9 +895,11 @@ public static class ItemStatEngine
                     AccumulateConv(sValues, sText, sfxPct, hasSuffix);
                     AccumulateConv(mValues, mText, modPct, hasModifier);
                     if (accOrder.Count == 0) break;
+                    // The field carries the first pair, as it always has; every pair, the first
+                    // included, is also listed with its damage types so none is lost.
                     result[e.Field] = acc[accOrder[0]];
-                    if (accOrder.Count > 1)
-                        affixPairFields.Add(e.Field + " (multiple distinct conversion type pairs)");
+                    foreach (var k in accOrder)
+                        conversionLines.Add(new ConversionLine(e.Field, k.Item1, k.Item2, acc[k]));
                     break;
                 }
                 case Kind.Leech:
@@ -815,12 +909,8 @@ public static class ItemStatEngine
                     string minF = e.Field + "Min";
                     if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF))) break;
                     DrawSkillEarly();
-                    double tot = 0.0;
-                    if (values.TryGetValue(minF, out var blv)) tot += Jitter.Char(blv, baseJitterPct, rng);
-                    if (hasPrefix && pValues.TryGetValue(minF, out var plv)) tot += Jitter.Char(plv, pfxPct, rng);
-                    if (hasSuffix && sValues.TryGetValue(minF, out var slv)) tot += Jitter.Char(slv, sfxPct, rng);
-                    if (hasModifier && mValues.TryGetValue(minF, out var mlv)) tot += Jitter.Char(mlv, modPct, rng);
-                    result[minF] = tot;   // no scale
+                    var tot = SplitChance(e.Field, DrawParts(minF), v => v);
+                    if (tot is not null) result[minF] = tot.Value;   // no scale
                     break;
                 }
                 case Kind.OffSlow:
@@ -832,15 +922,14 @@ public static class ItemStatEngine
                     string minF = e.Field + "Min";
                     if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF))) break;
                     DrawSkillEarly();
-                    double tot = 0.0;
-                    if (values.TryGetValue(minF, out var bsv)) tot += Jitter.Char(bsv, baseJitterPct, rng);
-                    if (hasPrefix && pValues.TryGetValue(minF, out var psv)) tot += Jitter.Char(psv, pfxPct, rng);
-                    if (hasSuffix && sValues.TryGetValue(minF, out var ssv)) tot += Jitter.Char(ssv, sfxPct, rng);
-                    if (hasModifier && mValues.TryGetValue(minF, out var msv)) tot += Jitter.Char(msv, modPct, rng);
-                    result[minF] = e.Scales ? Jitter.ApplyScale(tot, sp) : Math.Round(tot, MidpointRounding.AwayFromZero);
+                    Func<double, double> shape = e.Scales ? v => Jitter.ApplyScale(v, sp) : RoundAway;
+                    var tot = SplitChance(e.Field, DrawParts(minF), shape);
+                    if (tot is null) break;
+                    result[minF] = shape(tot.Value);
                     foreach (var comp in new[] { "DurationMin", "Chance" })
                     {
                         string cf = e.Field + comp;
+                        if (splitChance.Contains(cf)) continue;
                         if (values.TryGetValue(cf, out var cv0)) result[cf] = cv0;           // fixed, 0 draws
                         else if (pValues.TryGetValue(cf, out var cv1)) result[cf] = cv1;
                         else if (sValues.TryGetValue(cf, out var cv2)) result[cf] = cv2;
@@ -855,12 +944,9 @@ public static class ItemStatEngine
                     string minF = e.Field + "Min", durF = e.Field + "DurationMin";
                     if (!(values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF))) break;
                     DrawSkillEarly();
-                    double tot = 0.0;
-                    if (values.TryGetValue(minF, out var brv)) tot += Jitter.Char(brv, baseJitterPct, rng);
-                    if (hasPrefix && pValues.TryGetValue(minF, out var prv)) tot += Jitter.Char(prv, pfxPct, rng);
-                    if (hasSuffix && sValues.TryGetValue(minF, out var srv)) tot += Jitter.Char(srv, sfxPct, rng);
-                    if (hasModifier && mValues.TryGetValue(minF, out var mrv)) tot += Jitter.Char(mrv, modPct, rng);
-                    result[minF] = tot;   // no scale
+                    var tot = SplitChance(e.Field, DrawParts(minF), v => v);
+                    if (tot is null) break;
+                    result[minF] = tot.Value;   // no scale
                     if (values.TryGetValue(durF, out var dv0)) result[durF] = dv0;         // fixed, 0 draws
                     else if (pValues.TryGetValue(durF, out var dv1)) result[durF] = dv1;
                     else if (sValues.TryGetValue(durF, out var dv2)) result[durF] = dv2;
@@ -943,6 +1029,24 @@ public static class ItemStatEngine
                         mj = hasModifier ? Jitter.Char(mv, modPct, rng) : 0.0;
                         bj = Jitter.Char(bv, baseJitterPct, rng);
                     }
+                    if (!ModifierChanceSplitFields.Contains(e.Field) && e.Kind != Kind.Skill)
+                    {
+                        // A "N% Chance of ..." source beside a plain one of the same stat is its own line.
+                        var parts = new[]
+                        {
+                            values.ContainsKey(e.Field) ? bj : double.NaN,
+                            hasPrefix && pValues.ContainsKey(e.Field) ? pj : double.NaN,
+                            hasSuffix && sValues.ContainsKey(e.Field) ? sj : double.NaN,
+                            hasModifier && mValues.ContainsKey(e.Field) ? mj : double.NaN,
+                        };
+                        if (ChanceSplits(e.Field, parts))
+                        {
+                            Func<double, double> shape = e.Scales ? v => Jitter.ApplyScale(v, sp) : v => v;
+                            var t = SplitChance(e.Field, parts, shape);
+                            if (t is not null) result[e.Field] = shape(t.Value);
+                            break;
+                        }
+                    }
                     if (ModifierChanceSplitFields.Contains(e.Field) && (hasPrefix || hasSuffix || hasModifier))
                     {
                         // Chance split: draws already happened above (base/prefix/suffix, order
@@ -978,6 +1082,7 @@ public static class ItemStatEngine
         foreach (var field in allFields)
         {
             if (result.ContainsKey(field)) continue;
+            if (splitChance.Contains(field)) continue;
             if (IsFixed(field) && StatPrefixes.Any(p => field.StartsWith(p, StringComparison.Ordinal)))
             {
                 if (values.TryGetValue(field, out var bval)) result[field] = bval;
@@ -988,10 +1093,9 @@ public static class ItemStatEngine
             else if (IsConcerning(field))
                 unmodeled.Add(field);
         }
-        foreach (var f in affixPairFields) unmodeled.Add(f + " [affix pair field, not modeled]");
         unmodeled.Sort(StringComparer.Ordinal);
 
-        return new Result(result, unmodeled, procLines);
+        return new Result(result, unmodeled, procLines, conversionLines);
     }
 
     private static (Dictionary<string, double> Values, Dictionary<string, string> Text) ParseStats(IEnumerable<InputStat> stats)

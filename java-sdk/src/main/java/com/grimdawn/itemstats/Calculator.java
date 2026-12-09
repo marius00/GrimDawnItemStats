@@ -24,19 +24,53 @@ public final class Calculator {
     private Calculator() {
     }
 
-    /** One rolled stat: the field name and its final, seed-applied value. */
+    /**
+     * One rolled stat: the field name and its final, seed-applied value.
+     *
+     * <p>Two kinds of line carry more than a value, and the extra fields are null on every other:
+     * <ul>
+     * <li>A "N% Chance of ..." proc that stays on its own line ({@code chance} set). {@code field} is
+     * the stat's base name (e.g. {@code offensiveSlowPhysical}), {@code value} its rolled minimum
+     * (per second for damage over time), {@code max} its rolled maximum when it differs, and
+     * {@code durationMin} the duration in seconds when it has one.</li>
+     * <li>A damage conversion ({@code inType} set). An item can convert more than one pair of damage
+     * types under the same field; each pair is its own entry, the first under the plain field as
+     * before.</li>
+     * </ul>
+     */
     public static final class StatEntry {
         public final String field;
         public final double value;
+        public final Double chance;
+        public final Double max;
+        public final Double durationMin;
+        public final String inType;
+        public final String outType;
 
         StatEntry(String field, double value) {
+            this(field, value, null, null, null, null, null);
+        }
+
+        StatEntry(String field, double value, Double chance, Double max, Double durationMin,
+                  String inType, String outType) {
             this.field = field;
             this.value = value;
+            this.chance = chance;
+            this.max = max;
+            this.durationMin = durationMin;
+            this.inType = inType;
+            this.outType = outType;
         }
 
         @Override
         public String toString() {
-            return field + "=" + value;
+            StringBuilder sb = new StringBuilder(field).append('=').append(value);
+            if (max != null) sb.append('-').append(max);
+            if (chance != null) sb.append(" (").append(chance).append("% chance");
+            if (chance != null && durationMin != null) sb.append(", ").append(durationMin).append(" s");
+            if (chance != null) sb.append(')');
+            if (inType != null) sb.append(" (").append(inType).append(" to ").append(outType).append(')');
+            return sb.toString();
         }
     }
 
@@ -77,25 +111,45 @@ public final class Calculator {
                 s == null ? null : s.values, s == null ? null : s.text,
                 m == null ? null : m.values, m == null ? null : m.text);
 
+        Map<String, List<ItemStatEngine.ConversionLine>> conversions =
+                new HashMap<String, List<ItemStatEngine.ConversionLine>>();
+        for (ItemStatEngine.ConversionLine c : r.conversionLines) {
+            if (!conversions.containsKey(c.field)) conversions.put(c.field, new ArrayList<ItemStatEngine.ConversionLine>());
+            conversions.get(c.field).add(c);
+        }
+
         List<StatEntry> entries = new ArrayList<StatEntry>();
         Set<String> emitted = new HashSet<String>();
 
         for (String key : ItemStatEngine.DRAW_ORDER_KEYS) {
             if (r.stats.containsKey(key) && emitted.add(key)) {
-                entries.add(new StatEntry(key, r.stats.get(key)));
+                addEntry(entries, key, r.stats.get(key), conversions);
             }
         }
         for (Map.Entry<String, Double> kv : r.stats.entrySet()) {
             if (emitted.add(kv.getKey())) {
-                entries.add(new StatEntry(kv.getKey(), kv.getValue()));
+                addEntry(entries, kv.getKey(), kv.getValue(), conversions);
             }
         }
         for (ItemStatEngine.ProcLine pl : r.procLines) {
             if (pl.min != null) {
-                entries.add(new StatEntry(pl.field, pl.min));
+                entries.add(new StatEntry(pl.field, pl.min, pl.chance, pl.max, pl.durationMin, null, null));
             }
         }
         return entries;
+    }
+
+    /** A plain stat, or for a conversion field one entry per damage-type pair, first pair first. */
+    private static void addEntry(List<StatEntry> entries, String key, double value,
+                                 Map<String, List<ItemStatEngine.ConversionLine>> conversions) {
+        List<ItemStatEngine.ConversionLine> pairs = conversions.get(key);
+        if (pairs == null || pairs.isEmpty()) {
+            entries.add(new StatEntry(key, value));
+            return;
+        }
+        for (ItemStatEngine.ConversionLine c : pairs) {
+            entries.add(new StatEntry(key, c.value, null, null, null, c.inType, c.outType));
+        }
     }
 
     /**

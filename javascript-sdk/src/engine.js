@@ -314,11 +314,12 @@ function normalizePetFields(dict) {
  *   contributing petBonusName record. jitterPercent is 20 when the item's base record names it, or
  *   the affix's own lootRandomizerJitter when a prefix/suffix does (absent -> 0: fixed, no draw).
  * @param {number} seed The ITEM's seed (there is no separate pet seed).
- * @returns {{stats: Object<string,number>, procLines: Array, unmodeled: string[]}}
+ * @returns {{stats: Object<string,number>, procLines: Array, conversionLines: Array, unmodeled: string[]}}
  */
 export function computePetBonus(sources, seed) {
   const stats = Object.create(null);
   const procLines = [];
+  const conversionLines = [];
   const unmodeled = [];
 
   for (const source of sources ?? []) {
@@ -334,11 +335,12 @@ export function computePetBonus(sources, seed) {
       }
     }
     procLines.push(...one.procLines);
+    conversionLines.push(...one.conversionLines);
     for (const f of one.unmodeled) if (!unmodeled.includes(f)) unmodeled.push(f);
   }
 
   unmodeled.sort();
-  return { stats, procLines, unmodeled };
+  return { stats, procLines, conversionLines, unmodeled };
 }
 
 // The shared roll pass. `baseJitterPercent` is the jitter percent of the record supplied as
@@ -364,12 +366,65 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
 
   const rng = new MinstdRandom(seed);
   const result = Object.create(null);
-  const affixPairFields = [];
   const procLines = [];
+  // Every damage conversion pair, with its types: an item can convert more than one pair under
+  // the same field (the base's Physical to Cold and an affix's Physical to Acid).
+  const conversionLines = [];
   const handledDur = new Set();
+  // Chance fields whose sources went onto their own "N% Chance of ..." lines: not echoed.
+  const splitChance = new Set();
 
   const has = (o, f) => Object.prototype.hasOwnProperty.call(o, f);
   const get = (o, f) => (has(o, f) ? o[f] : 0.0);
+  const sources = () => [values, pValues, sValues, mValues];
+  const identity = (v) => v;
+
+  // Each source's jittered value for a single-value field, drawn base, prefix, suffix, modifier;
+  // NaN for a source that does not carry it (and so draws nothing).
+  const drawParts = (key) => {
+    const parts = [NaN, NaN, NaN, NaN];
+    if (has(values, key)) parts[0] = jitterChar(values[key], baseJitterPercent, rng);
+    if (hasPrefix && has(pValues, key)) parts[1] = jitterChar(pValues[key], pfxPct, rng);
+    if (hasSuffix && has(sValues, key)) parts[2] = jitterChar(sValues[key], sfxPct, rng);
+    if (hasModifier && has(mValues, key)) parts[3] = jitterChar(mValues[key], modPct, rng);
+    return parts;
+  };
+
+  // True when a "N% Chance of ..." source sits beside another source of the same stat. The game
+  // shows the chance source on its own line then, never added into the other's figure: measured in
+  // game on a Maleficus whose prefix gives 13 Reduced target's Resistances and whose suffix gives an
+  // 8% Chance of 23 (two lines, not 36).
+  const chanceSplits = (field, parts) => {
+    const srcs = sources();
+    let n = 0, c = 0;
+    for (let i = 0; i < 4; i++) {
+      if (Number.isNaN(parts[i])) continue;
+      n++;
+      if (get(srcs[i], field + 'Chance') > 0) c++;
+    }
+    return n >= 2 && c > 0;
+  };
+
+  // Sums the sources' parts, except that when chanceSplits holds each chance-bearing source becomes
+  // its own proc line (its value shaped as the total would be). Returns the total of the parts left,
+  // or null when none is left.
+  const splitChanceParts = (field, parts, shape) => {
+    const srcs = sources();
+    const split = chanceSplits(field, parts);
+    let tot = 0.0, any = false;
+    for (let i = 0; i < 4; i++) {
+      if (Number.isNaN(parts[i])) continue;
+      if (split && get(srcs[i], field + 'Chance') > 0) {
+        const durF = field + 'DurationMin';
+        procLines.push({ field, min: shape(parts[i]), max: null, durationMin: has(srcs[i], durF) ? srcs[i][durF] : null, chance: srcs[i][field + 'Chance'] });
+        continue;
+      }
+      any = true;
+      tot += parts[i];
+    }
+    if (split) splitChance.add(field + 'Chance');
+    return any ? tot : null;
+  };
   const scalarPresent = (f) => has(values, f) || has(pValues, f) || has(sValues, f) || has(mValues, f);
   const isOffhand = text['Class'] === 'WeaponArmor_Offhand';
 
@@ -469,17 +524,37 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         if (!anyPresent) break;
         drawSkillEarly();
         let rMin = 0.0, rSpread = 0.0;
-        const accumulateRetal = (src, pct, active) => {
+        const mins = [NaN, NaN, NaN, NaN];
+        const spreads = [0, 0, 0, 0];
+        const accumulateRetal = (i, src, pct, active) => {
           if (!active) return;
           if (!has(src, minF) && !has(src, maxF)) return;
           const mn = get(src, minF), mx = get(src, maxF);
-          rMin += jitterChar(mn, pct, rng);
-          rSpread += jitterChar(Math.max(0.0, mx - mn), pct, rng);
+          mins[i] = jitterChar(mn, pct, rng);
+          spreads[i] = jitterChar(Math.max(0.0, mx - mn), pct, rng);
         };
-        accumulateRetal(values, baseJitterPercent, true);
-        accumulateRetal(pValues, pfxPct, hasPrefix);
-        accumulateRetal(sValues, sfxPct, hasSuffix);
-        accumulateRetal(mValues, modPct, hasModifier);
+        accumulateRetal(0, values, baseJitterPercent, true);
+        accumulateRetal(1, pValues, pfxPct, hasPrefix);
+        accumulateRetal(2, sValues, sfxPct, hasSuffix);
+        accumulateRetal(3, mValues, modPct, hasModifier);
+        // A "N% Chance of ... Retaliation" source beside a plain one is its own line.
+        const split = chanceSplits(e.field, mins);
+        const rsrcs = sources();
+        let anyPlain = false;
+        for (let i = 0; i < 4; i++) {
+          if (Number.isNaN(mins[i])) continue;
+          if (split && get(rsrcs[i], e.field + 'Chance') > 0) {
+            const pMin = Math.trunc(mins[i]), pMax = Math.trunc(mins[i] + spreads[i]);
+            const durF = e.field + 'DurationMin';
+            procLines.push({ field: e.field, min: pMin, max: pMax === pMin ? null : pMax, durationMin: has(rsrcs[i], durF) ? rsrcs[i][durF] : null, chance: rsrcs[i][e.field + 'Chance'] });
+            continue;
+          }
+          anyPlain = true;
+          rMin += mins[i];
+          rSpread += spreads[i];
+        }
+        if (split) splitChance.add(e.field + 'Chance');
+        if (!anyPlain) break;
         result[minF] = Math.trunc(rMin);
         result[maxF] = Math.trunc(rMin + rSpread);
         break;
@@ -505,16 +580,16 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           }
           result[maxF] = roundAway(tot) + roundAway(spread);
         } else {
-          if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
-          if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
-          if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
-          if (hasModifier && has(mValues, minF)) tot += jitterChar(mValues[minF], modPct, rng);
+          const t = splitChanceParts(e.field, drawParts(minF), e.kind === 'RetalReflex' ? identity : roundAway);
+          if (t === null) break;
+          tot = t;
         }
 
         result[minF] = e.kind === 'RetalReflex' ? tot : roundAway(tot);
         const comps = e.kind === 'RetalDur' ? ['DurationMin', 'Chance'] : ['Chance'];
         for (const comp of comps) {
           const cf = e.field + comp;
+          if (splitChance.has(cf)) continue;
           if (has(values, cf)) result[cf] = values[cf];
           else if (has(pValues, cf)) result[cf] = pValues[cf];
           else if (has(sValues, cf)) result[cf] = sValues[cf];
@@ -527,6 +602,7 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         const inKey = 'conversionInType' + sfx, outKey = 'conversionOutType' + sfx;
         const acc = new Map();
         const accOrder = [];
+        const pairOf = new Map();
         const accumulateConv = (srcVals, srcText, pct, active) => {
           if (!active) return;
           const v = get(srcVals, e.field);
@@ -535,7 +611,7 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           if (!inType || v === 0.0) return; // invalid: destroyed, no draw
           drawSkillEarly();
           const key = inType + ' ' + (outType ?? '');
-          if (!acc.has(key)) accOrder.push(key);
+          if (!acc.has(key)) { accOrder.push(key); pairOf.set(key, [inType, outType ?? '']); }
           acc.set(key, (acc.get(key) ?? 0) + jitterConversion(v, pct, rng));
         };
         accumulateConv(values, text, baseJitterPercent, true);
@@ -543,34 +619,34 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         accumulateConv(sValues, sText, sfxPct, hasSuffix);
         accumulateConv(mValues, mText, modPct, hasModifier);
         if (accOrder.length === 0) break;
+        // The field carries the first pair, as it always has; every pair, the first included, is
+        // also listed with its damage types so none is lost.
         result[e.field] = acc.get(accOrder[0]);
-        if (accOrder.length > 1) affixPairFields.push(e.field + ' (multiple distinct conversion type pairs)');
+        for (const k of accOrder) {
+          const [inType, outType] = pairOf.get(k);
+          conversionLines.push({ field: e.field, inType, outType, value: acc.get(k) });
+        }
         break;
       }
       case 'Leech': {
         const minF = e.field + 'Min';
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
         drawSkillEarly();
-        let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
-        if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
-        if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
-        if (hasModifier && has(mValues, minF)) tot += jitterChar(mValues[minF], modPct, rng);
-        result[minF] = tot; // no scale
+        const tot = splitChanceParts(e.field, drawParts(minF), identity);
+        if (tot !== null) result[minF] = tot; // no scale
         break;
       }
       case 'OffSlow': {
         const minF = e.field + 'Min';
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
         drawSkillEarly();
-        let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
-        if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
-        if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
-        if (hasModifier && has(mValues, minF)) tot += jitterChar(mValues[minF], modPct, rng);
-        result[minF] = e.scales ? applyScale(tot, sp) : roundAway(tot);
+        const shape = e.scales ? (v) => applyScale(v, sp) : roundAway;
+        const tot = splitChanceParts(e.field, drawParts(minF), shape);
+        if (tot === null) break;
+        result[minF] = shape(tot);
         for (const comp of ['DurationMin', 'Chance']) {
           const cf = e.field + comp;
+          if (splitChance.has(cf)) continue;
           if (has(values, cf)) result[cf] = values[cf];
           else if (has(pValues, cf)) result[cf] = pValues[cf];
           else if (has(sValues, cf)) result[cf] = sValues[cf];
@@ -582,11 +658,8 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         const minF = e.field + 'Min', durF = e.field + 'DurationMin';
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
         drawSkillEarly();
-        let tot = 0.0;
-        if (has(values, minF)) tot += jitterChar(values[minF], baseJitterPercent, rng);
-        if (hasPrefix && has(pValues, minF)) tot += jitterChar(pValues[minF], pfxPct, rng);
-        if (hasSuffix && has(sValues, minF)) tot += jitterChar(sValues[minF], sfxPct, rng);
-        if (hasModifier && has(mValues, minF)) tot += jitterChar(mValues[minF], modPct, rng);
+        const tot = splitChanceParts(e.field, drawParts(minF), identity);
+        if (tot === null) break;
         result[minF] = tot; // no scale
         if (has(values, durF)) result[durF] = values[durF];
         else if (has(pValues, durF)) result[durF] = pValues[durF];
@@ -646,6 +719,21 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           mj = hasModifier ? jitterChar(mv, modPct, rng) : 0.0;
           bj = jitterChar(bv, baseJitterPercent, rng);
         }
+        if (!MODIFIER_CHANCE_SPLIT_FIELDS.has(f) && e.kind !== 'Skill') {
+          // A "N% Chance of ..." source beside a plain one of the same stat is its own line.
+          const parts = [
+            has(values, f) ? bj : NaN,
+            hasPrefix && has(pValues, f) ? pj : NaN,
+            hasSuffix && has(sValues, f) ? sj : NaN,
+            hasModifier && has(mValues, f) ? mj : NaN,
+          ];
+          if (chanceSplits(f, parts)) {
+            const shape = e.scales ? (v) => applyScale(v, sp) : identity;
+            const t = splitChanceParts(f, parts, shape);
+            if (t !== null) result[f] = shape(t);
+            break;
+          }
+        }
         if (MODIFIER_CHANCE_SPLIT_FIELDS.has(f) && (hasPrefix || hasSuffix || hasModifier)) {
           const chF = f + 'Chance';
           let tot = 0.0, any = false;
@@ -671,6 +759,7 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
     ...Object.keys(mValues)]);
   for (const field of allFields) {
     if (has(result, field)) continue;
+    if (splitChance.has(field)) continue;
     if (isFixed(field) && STAT_PREFIXES.some((p) => field.startsWith(p))) {
       if (has(values, field)) result[field] = values[field];
       else if (has(pValues, field)) result[field] = pValues[field];
@@ -680,8 +769,7 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
       unmodeled.push(field);
     }
   }
-  for (const f of affixPairFields) unmodeled.push(f + ' [affix pair field, not modeled]');
   unmodeled.sort();
 
-  return { stats: result, procLines, unmodeled };
+  return { stats: result, procLines, conversionLines, unmodeled };
 }

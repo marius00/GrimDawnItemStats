@@ -18,7 +18,23 @@ namespace GrimDawnItemStats;
 public static class Calculator
 {
     /// <summary>One rolled stat: the DB field name and its final, seed-applied value.</summary>
-    public readonly record struct StatEntry(string Field, double Value);
+    /// <remarks>
+    /// Two kinds of line carry more than a value, and the extra properties are null on every other:
+    /// a "N% Chance of ..." proc that stays on its own line (<see cref="Chance"/> set; <see cref="Field"/>
+    /// is the stat's base name, e.g. <c>offensiveSlowPhysical</c>, <see cref="Value"/> its rolled
+    /// minimum — per second for damage over time — <see cref="Max"/> its rolled maximum when it
+    /// differs, <see cref="DurationMin"/> its duration in seconds when it has one); and a damage
+    /// conversion (<see cref="InType"/> set). An item can convert more than one pair of damage types
+    /// under the same field; each pair is its own entry, the first under the plain field as before.
+    /// </remarks>
+    public readonly record struct StatEntry(string Field, double Value)
+    {
+        public double? Chance { get; init; }
+        public double? Max { get; init; }
+        public double? DurationMin { get; init; }
+        public string? InType { get; init; }
+        public string? OutType { get; init; }
+    }
 
     /// <summary>
     /// Rolls the item's stats from its raw stat dictionaries and seed.
@@ -48,23 +64,40 @@ public static class Calculator
 
         var entries = new List<StatEntry>();
         var emitted = new HashSet<string>(StringComparer.Ordinal);
+        var conversions = new Dictionary<string, List<ItemStatEngine.ConversionLine>>(StringComparer.Ordinal);
+        if (result.ConversionLines is { Count: > 0 })
+            foreach (var c in result.ConversionLines)
+            {
+                if (!conversions.TryGetValue(c.Field, out var list)) conversions[c.Field] = list = new();
+                list.Add(c);
+            }
+
+        // A plain stat, or for a conversion field one entry per damage-type pair, first pair first.
+        void Add(string key, double value)
+        {
+            if (conversions.TryGetValue(key, out var pairs) && pairs.Count > 0)
+                foreach (var c in pairs)
+                    entries.Add(new StatEntry(key, c.Value) { InType = c.InType, OutType = c.OutType });
+            else
+                entries.Add(new StatEntry(key, value));
+        }
 
         // Modeled fields first, in the exact order the game draws them.
         foreach (var key in ItemStatEngine.DrawOrderKeys)
             if (result.Stats.TryGetValue(key, out var v) && emitted.Add(key))
-                entries.Add(new StatEntry(key, v));
+                Add(key, v);
 
         // Any remaining fields (fixed / zero-draw values echoed at base) after the ordered block.
         foreach (var kv in result.Stats)
             if (emitted.Add(kv.Key))
-                entries.Add(new StatEntry(kv.Key, kv.Value));
+                Add(kv.Key, kv.Value);
 
         // Chance-bearing "N% Chance of ..." proc contributions are separate lines that are not
-        // merged into the totals above; append them so no rolled value is lost.
+        // merged into the totals above; append them, with their chance, range and duration.
         if (result.ProcLines is { Count: > 0 })
             foreach (var p in result.ProcLines)
                 if (p.Min is { } min)
-                    entries.Add(new StatEntry(p.Field, min));
+                    entries.Add(new StatEntry(p.Field, min) { Chance = p.Chance, Max = p.Max, DurationMin = p.DurationMin });
 
         return entries;
     }

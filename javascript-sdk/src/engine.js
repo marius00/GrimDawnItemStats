@@ -146,6 +146,12 @@ const SKILL = [
 // Only these skill fields draw EARLY when affix-sourced; the rest draw at the deferred SKILL slot.
 const SKILL_EARLY = new Set(['skillCooldownReduction', 'skillManaCostReduction']);
 
+// Pseudo-field for the affix armour draw; reported as AFFIX_ARMOR_FIELD.
+const AFFIX_ARMOR = 'defensiveProtection';
+/** Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line. */
+export const AFFIX_ARMOR_FIELD = 'defensiveProtectionBonus';
+const AFFIX_ARMOR_JITTER = 20.0;
+
 // crit/total damage modifiers do NOT take item scale.
 // offensiveTotalDamageModifier (+% All Damage) DOES take attributeScalePercent: checked in game on five
 // items (e.g. Preserver Crest, scale 40: record 37 -> 51). Only crit damage stays unscaled.
@@ -202,6 +208,12 @@ function buildOrder() {
   for (const f of RETALREFLEX) order.push({ kind: 'RetalReflex', field: f, scales: false });
   // Terrify retaliation (seconds, unscaled).
   order.push({ kind: 'RetalReflex', field: 'retaliationFear', scales: false });
+  // Armour from an affix ("+9 Armor" under a belt's own fixed "62 Armor"): rolled even though
+  // the two affixes that carry it have no lootRandomizerJitter, unlike every other field on a
+  // jitter-less affix. Measured in game on four belts (two seeds of an armour-chance belt, two of
+  // a plain one): each needs exactly this one draw before the resistances, and every jitter from
+  // 10% to 20% reproduces all twelve values while 25% does not. The base's own armour stays fixed.
+  order.push({ kind: 'Def', field: AFFIX_ARMOR, scales: false });
   for (const f of DEF) order.push({ kind: 'Def', field: f, scales: false });
   for (const f of RETAL_DAMAGE_MULT_POST_DEF) order.push({ kind: 'RetalMod', field: f, scales: false });
   for (const f of CONV) order.push({ kind: 'Conv', field: f, scales: false });
@@ -437,10 +449,18 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
     skillEarlyDone = true;
     if (pfxHasSkill)
       for (const f of SKILL_EARLY)
-        if (has(pValues, f)) skillEarly[f] = (skillEarly[f] ?? 0) + jitterSkill(pValues[f], pfxPct, rng);
+        if (has(pValues, f)) {
+          const j = jitterSkill(pValues[f], pfxPct, rng);
+          skillEarly[f] = (skillEarly[f] ?? 0) + j;
+          skillEarly['P:' + f] = j;
+        }
     if (sfxHasSkill)
       for (const f of SKILL_EARLY)
-        if (has(sValues, f)) skillEarly[f] = (skillEarly[f] ?? 0) + jitterSkill(sValues[f], sfxPct, rng);
+        if (has(sValues, f)) {
+          const j = jitterSkill(sValues[f], sfxPct, rng);
+          skillEarly[f] = (skillEarly[f] ?? 0) + j;
+          skillEarly['S:' + f] = j;
+        }
   }
 
   for (const e of ORDER) {
@@ -457,7 +477,6 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         const accumulateFlat = (src, pct, active, isBase) => {
           if (!active) return;
           if (!has(src, minF) && !has(src, maxF)) return;
-          if (!isBase && isOffhand) return;
           const mn = get(src, minF), mx = get(src, maxF);
           const jMn = jitterChar(mn, pct, rng);
           const jSpread = jitterChar(Math.max(0.0, mx - mn), pct, rng);
@@ -483,7 +502,9 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         break;
       }
       case 'SlowFlat': {
-        if (isOffhand) break;
+        // An off-hand does not draw or show its own base record's SlowFlat pair, but an affix's
+        // pair on it rolls and shows as usual (measured in game on two off-hand bases and on an
+        // off-hand with a burn prefix).
         const minF = e.field + 'Min', maxF = e.field + 'Max', durF = e.field + 'DurationMin', slowChF = e.field + 'Chance';
         if (has(values, minF) && !has(values, durF)) break;
         const anyPresent = has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
@@ -507,7 +528,7 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           fMin += jMn;
           fSpread += jSpread;
         };
-        accumulateSlowFlat(values, baseJitterPercent);
+        if (!isOffhand) accumulateSlowFlat(values, baseJitterPercent);
         if (hasPrefix) accumulateSlowFlat(pValues, pfxPct);
         if (hasSuffix) accumulateSlowFlat(sValues, sfxPct);
         if (hasModifier) accumulateSlowFlat(mValues, modPct);
@@ -672,6 +693,17 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         // jitter percent, then summed. Draw order differs by store: Char/Skill/RetalMod draw
         // prefix -> suffix -> base (base last); Dmg and Def draw base first, then prefix, suffix.
         const f = e.field;
+        if (e.kind === 'Def' && f === AFFIX_ARMOR) {
+          let armor = 0.0, anyArmor = false;
+          for (const [src, active] of [[pValues, hasPrefix], [sValues, hasSuffix], [mValues, hasModifier]]) {
+            if (!active || !has(src, f)) continue;
+            if (!anyArmor) drawSkillEarly();
+            anyArmor = true;
+            armor += jitterChar(src[f], AFFIX_ARMOR_JITTER, rng);
+          }
+          if (anyArmor) result[AFFIX_ARMOR_FIELD] = armor;
+          break;
+        }
         if (!scalarPresent(f)) break;
         if (e.kind !== 'Char') drawSkillEarly();
         const pv = get(pValues, f), sv = get(sValues, f), mv = get(mValues, f), bv = get(values, f);
@@ -701,6 +733,17 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           if (early) {
             mj = hasModifier ? jitterSkill(mv, modPct, rng) : 0.0;
             bj = jitterSkill(bv, baseJitterPercent, rng);
+            const earlyParts = [
+              has(values, f) ? bj : NaN,
+              ('P:' + f) in skillEarly ? skillEarly['P:' + f] : NaN,
+              ('S:' + f) in skillEarly ? skillEarly['S:' + f] : NaN,
+              hasModifier && has(mValues, f) ? mj : NaN,
+            ];
+            if (chanceSplits(f, earlyParts)) {
+              const t = splitChanceParts(f, earlyParts, identity);
+              if (t !== null) result[f] = t;
+              break;
+            }
             result[f] = (skillEarly[f] ?? 0) + mj + bj;
             break;
           }
@@ -719,7 +762,7 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           mj = hasModifier ? jitterChar(mv, modPct, rng) : 0.0;
           bj = jitterChar(bv, baseJitterPercent, rng);
         }
-        if (!MODIFIER_CHANCE_SPLIT_FIELDS.has(f) && e.kind !== 'Skill') {
+        if (!MODIFIER_CHANCE_SPLIT_FIELDS.has(f)) {
           // A "N% Chance of ..." source beside a plain one of the same stat is its own line.
           const parts = [
             has(values, f) ? bj : NaN,

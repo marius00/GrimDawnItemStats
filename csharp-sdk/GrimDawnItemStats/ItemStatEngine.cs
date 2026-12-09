@@ -1153,6 +1153,10 @@ public static class ItemStatEngine
         var text = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var s in stats)
         {
+            // A field written as 0 is the same as a field left out. Raw DBR files carry explicit
+            // zeros ("offensiveColdChance,0,") that the game ignores; kept, a Chance of 0 turned an
+            // affix's flat damage into a "0% chance" line and dropped it from the item's own damage.
+            if (string.IsNullOrEmpty(s.TextValue) && s.Value == 0.0) continue;
             values[s.Stat] = s.Value;
             if (!string.IsNullOrEmpty(s.TextValue)) text[s.Stat] = s.TextValue;
         }

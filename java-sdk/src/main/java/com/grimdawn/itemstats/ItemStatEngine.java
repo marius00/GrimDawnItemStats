@@ -376,6 +376,18 @@ public final class ItemStatEngine {
         return x < 0 ? -Math.round(-x) : Math.round(x);
     }
 
+    /** The numeric fields of a record without those equal to 0 (text fields are kept). */
+    private static Map<String, Double> dropZeros(Map<String, Double> m, Map<String, String> text) {
+        Map<String, Double> out = new HashMap<String, Double>();
+        for (Map.Entry<String, Double> kv : m.entrySet()) {
+            Double v = kv.getValue();
+            if ((v != null && v.doubleValue() != 0.0) || (text != null && text.containsKey(kv.getKey()))) {
+                out.put(kv.getKey(), v);
+            }
+        }
+        return out;
+    }
+
     private static boolean has(Map<String, Double> m, String f) {
         return m.containsKey(f);
     }
@@ -521,6 +533,13 @@ public final class ItemStatEngine {
         if (pValues == null) { pValues = new HashMap<String, Double>(); pText = new HashMap<String, String>(); }
         if (sValues == null) { sValues = new HashMap<String, Double>(); sText = new HashMap<String, String>(); }
         if (mValues == null) { mValues = new HashMap<String, Double>(); mText = new HashMap<String, String>(); }
+        // A field written as 0 is the same as a field left out. Raw DBR files carry explicit zeros
+        // ("offensiveColdChance,0,") that the game ignores; kept, a Chance of 0 turned an affix's
+        // flat damage into a "0% chance" line and dropped it from the item's own damage.
+        values = dropZeros(values, text);
+        pValues = dropZeros(pValues, pText);
+        sValues = dropZeros(sValues, sText);
+        mValues = dropZeros(mValues, mText);
 
         final double pfxPct = get(pValues, "lootRandomizerJitter");
         final double sfxPct = get(sValues, "lootRandomizerJitter");

@@ -282,8 +282,11 @@ function parseStats(dict) {
   if (dict) {
     for (const k of Object.keys(dict)) {
       const raw = dict[k];
-      if (isNumeric(raw)) values[k] = Number(raw);
-      else { values[k] = 0; if (raw) text[k] = String(raw); }
+      // A field written as 0 is the same as a field left out. Raw DBR files carry explicit zeros
+      // ("offensiveColdChance,0,") that the game ignores; kept, a Chance of 0 turned an affix's
+      // flat damage into a "0% chance" line and dropped it from the item's own damage.
+      if (isNumeric(raw)) { const n = Number(raw); if (n !== 0) values[k] = n; }
+      else if (raw) { values[k] = 0; text[k] = String(raw); }
     }
   }
   return { values, text };

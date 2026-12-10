@@ -559,17 +559,23 @@ public final class ItemStatEngine {
 
         final boolean isOffhand = "WeaponArmor_Offhand".equals(text.get("Class"));
 
-        boolean pfxHasSkill = false, sfxHasSkill = false;
+        // A relic's own skill fields draw early too, where an affix's do: measured in game on the four
+        // relics with a base Skill Energy Cost (Eye of the Storm on three seeds, and the three others):
+        // the cost takes the draw straight after the character stats, ahead of the damage. On every
+        // other item the base record's skill fields draw at the deferred Skill position.
+        final boolean isRelic = "ItemArtifact".equals(text.get("Class"));
+        boolean pfxHasSkill = false, sfxHasSkill = false, baseHasSkill = false;
         for (String f : SKILL_EARLY) {
             if (hasPrefix && pValues.containsKey(f)) pfxHasSkill = true;
             if (hasSuffix && sValues.containsKey(f)) sfxHasSkill = true;
+            if (isRelic && values.containsKey(f)) baseHasSkill = true;
         }
-        final boolean[] skillEarlyDone = { !(pfxHasSkill || sfxHasSkill) };
+        final boolean[] skillEarlyDone = { !(pfxHasSkill || sfxHasSkill || baseHasSkill) };
         final Map<String, Double> skillEarly = new HashMap<String, Double>();
 
         // Local draw-early routine (Java 8 has no nested functions; inlined via a helper class).
         SkillEarlyDrawer earlyDrawer = new SkillEarlyDrawer(skillEarlyDone, skillEarly, pfxHasSkill,
-                sfxHasSkill, pValues, sValues, pfxPct, sfxPct, rng);
+                sfxHasSkill, baseHasSkill, values, pValues, sValues, baseJitterPct, pfxPct, sfxPct, rng);
 
         for (OrderEntry e : ORDER) {
             switch (e.kind) {
@@ -857,10 +863,11 @@ public final class ItemStatEngine {
                     }
                     double pj, sj, mj, bj;
                     if (e.kind == Kind.SKILL) {
-                        boolean early = SKILL_EARLY.contains(f) && (pfxHasSkill || sfxHasSkill);
+                        boolean early = SKILL_EARLY.contains(f) && (pfxHasSkill || sfxHasSkill || baseHasSkill);
                         if (early) {
                             mj = hasModifier ? Jitter.skillJitter(mv, modPct, rng) : 0.0;
-                            bj = Jitter.skillJitter(bv, baseJitterPct, rng);
+                            bj = baseHasSkill ? (skillEarly.containsKey("B:" + f) ? skillEarly.get("B:" + f) : 0.0)
+                                    : Jitter.skillJitter(bv, baseJitterPct, rng);
                             double[] parts = {
                                 has(values, f) ? bj : Double.NaN,
                                 skillEarly.containsKey("P:" + f) ? skillEarly.get("P:" + f) : Double.NaN,
@@ -1038,17 +1045,21 @@ public final class ItemStatEngine {
     private static final class SkillEarlyDrawer {
         private final boolean[] done;
         private final Map<String, Double> skillEarly;
-        private final boolean pfxHasSkill, sfxHasSkill;
-        private final Map<String, Double> pValues, sValues;
-        private final double pfxPct, sfxPct;
+        private final boolean pfxHasSkill, sfxHasSkill, baseHasSkill;
+        private final Map<String, Double> values, pValues, sValues;
+        private final double basePct, pfxPct, sfxPct;
         private final MinstdRandom rng;
 
         SkillEarlyDrawer(boolean[] done, Map<String, Double> skillEarly, boolean pfxHasSkill, boolean sfxHasSkill,
-                         Map<String, Double> pValues, Map<String, Double> sValues, double pfxPct, double sfxPct, MinstdRandom rng) {
+                         boolean baseHasSkill, Map<String, Double> values, Map<String, Double> pValues,
+                         Map<String, Double> sValues, double basePct, double pfxPct, double sfxPct, MinstdRandom rng) {
             this.done = done;
             this.skillEarly = skillEarly;
             this.pfxHasSkill = pfxHasSkill;
             this.sfxHasSkill = sfxHasSkill;
+            this.baseHasSkill = baseHasSkill;
+            this.values = values;
+            this.basePct = basePct;
             this.pValues = pValues;
             this.sValues = sValues;
             this.pfxPct = pfxPct;
@@ -1059,6 +1070,13 @@ public final class ItemStatEngine {
         void draw() {
             if (done[0]) return;
             done[0] = true;
+            // A relic's own part (kept apart from the affix sum; a relic carries no affixes, so
+            // where it falls against theirs has never been seen).
+            if (baseHasSkill) {
+                for (String f : SKILL_EARLY) {
+                    if (values.containsKey(f)) skillEarly.put("B:" + f, Jitter.skillJitter(values.get(f), basePct, rng));
+                }
+            }
             if (pfxHasSkill) {
                 for (String f : SKILL_EARLY) {
                     if (pValues.containsKey(f)) {

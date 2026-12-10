@@ -443,13 +443,24 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
   const scalarPresent = (f) => has(values, f) || has(pValues, f) || has(sValues, f) || has(mValues, f);
   const isOffhand = text['Class'] === 'WeaponArmor_Offhand';
 
+  // A relic's own skill fields draw early too, where an affix's do: measured in game on the four
+  // relics with a base Skill Energy Cost (Eye of the Storm on three seeds, and the three others):
+  // the cost takes the draw straight after the Char stats, ahead of the damage. On every other
+  // item the base record's skill fields draw at the deferred Skill position.
+  const isRelic = text['Class'] === 'ItemArtifact';
   const pfxHasSkill = hasPrefix && [...SKILL_EARLY].some((f) => has(pValues, f));
   const sfxHasSkill = hasSuffix && [...SKILL_EARLY].some((f) => has(sValues, f));
-  let skillEarlyDone = !(pfxHasSkill || sfxHasSkill);
+  const baseHasSkill = isRelic && [...SKILL_EARLY].some((f) => has(values, f));
+  let skillEarlyDone = !(pfxHasSkill || sfxHasSkill || baseHasSkill);
   const skillEarly = Object.create(null);
   function drawSkillEarly() {
     if (skillEarlyDone) return;
     skillEarlyDone = true;
+    // A relic's own part (kept apart from the affix sum; a relic carries no affixes, so where it
+    // falls against theirs has never been seen).
+    if (baseHasSkill)
+      for (const f of SKILL_EARLY)
+        if (has(values, f)) skillEarly['B:' + f] = jitterSkill(values[f], baseJitterPercent, rng);
     if (pfxHasSkill)
       for (const f of SKILL_EARLY)
         if (has(pValues, f)) {
@@ -732,10 +743,10 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         }
         let pj, sj, mj, bj;
         if (e.kind === 'Skill') {
-          const early = SKILL_EARLY.has(f) && (pfxHasSkill || sfxHasSkill);
+          const early = SKILL_EARLY.has(f) && (pfxHasSkill || sfxHasSkill || baseHasSkill);
           if (early) {
             mj = hasModifier ? jitterSkill(mv, modPct, rng) : 0.0;
-            bj = jitterSkill(bv, baseJitterPercent, rng);
+            bj = baseHasSkill ? (skillEarly['B:' + f] ?? 0.0) : jitterSkill(bv, baseJitterPercent, rng);
             const earlyParts = [
               has(values, f) ? bj : NaN,
               ('P:' + f) in skillEarly ? skillEarly['P:' + f] : NaN,

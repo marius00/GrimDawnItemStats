@@ -643,14 +643,26 @@ public static class ItemStatEngine
         // entry), prefix first then suffix — NOT at the deferred end-of-sequence Skill position
         // where the base record's own skill fields draw. The early value is the affix's
         // contribution, summed with the base's end-drawn part.
+        // A relic's own skill fields draw early too, where an affix's do: measured in game on the
+        // four relics with a base Skill Energy Cost (Eye of the Storm on three seeds, and the three
+        // others): the cost takes the draw straight after the Char stats, ahead of the damage. On
+        // every other item the base record's skill fields draw at the deferred Skill position.
+        bool isRelic = text.TryGetValue("Class", out var relicCls) && relicCls == "ItemArtifact";
         bool pfxHasSkill = hasPrefix && SkillEarly.Any(pValues.ContainsKey);
         bool sfxHasSkill = hasSuffix && SkillEarly.Any(sValues.ContainsKey);
-        bool skillEarlyDone = !(pfxHasSkill || sfxHasSkill);
+        bool baseHasSkill = isRelic && SkillEarly.Any(values.ContainsKey);
+        bool skillEarlyDone = !(pfxHasSkill || sfxHasSkill || baseHasSkill);
         var skillEarly = new Dictionary<string, double>(StringComparer.Ordinal);
         void DrawSkillEarly()
         {
             if (skillEarlyDone) return;
             skillEarlyDone = true;
+            // A relic's own part (kept apart from the affix sum; a relic carries no affixes, so
+            // where it falls against theirs has never been seen).
+            if (baseHasSkill)
+                foreach (var f in SkillEarly)
+                    if (values.TryGetValue(f, out var v))
+                        skillEarly["B:" + f] = Jitter.Skill(v, baseJitterPct, rng);
             if (pfxHasSkill)
                 foreach (var f in SkillEarly)
                     if (pValues.TryGetValue(f, out var v))
@@ -1036,13 +1048,15 @@ public static class ItemStatEngine
                     double pj, sj, mj, bj;
                     if (e.Kind == Kind.Skill)
                     {
-                        bool early = SkillEarly.Contains(e.Field) && (pfxHasSkill || sfxHasSkill);
+                        bool early = SkillEarly.Contains(e.Field) && (pfxHasSkill || sfxHasSkill || baseHasSkill);
                         if (early)
                         {
                             // Affix contributions were drawn early (see DrawSkillEarly); only the
-                            // base record's own part draws here at the deferred Skill position.
+                            // base record's own part draws here at the deferred Skill position,
+                            // unless the item is a relic, whose part was drawn early as well.
                             mj = hasModifier ? Jitter.Skill(mv, modPct, rng) : 0.0;
-                            bj = Jitter.Skill(bv, baseJitterPct, rng);
+                            bj = baseHasSkill ? skillEarly.GetValueOrDefault("B:" + e.Field)
+                                : Jitter.Skill(bv, baseJitterPct, rng);
                             var earlyParts = new[]
                             {
                                 values.ContainsKey(e.Field) ? bj : double.NaN,

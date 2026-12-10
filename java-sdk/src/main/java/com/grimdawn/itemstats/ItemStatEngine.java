@@ -585,9 +585,10 @@ public final class ItemStatEngine {
                         if (cls != null && cls.startsWith("Weapon")) break;
                     }
                     String minF = e.field + "Min", maxF = e.field + "Max", chF = e.field + "Chance";
-                    if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
-                            || has(sValues, minF) || has(sValues, maxF) || has(mValues, minF)
-                            || has(mValues, maxF))) break;
+                    // A source with a Max but no Min is no damage at all: the game neither shows nor
+                    // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,
+                    // and every other stat on them needs the draw it would have taken).
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double[] acc = { 0.0, 0.0 }; // fMin, fSpread
                     boolean anyDrawn = false;
@@ -597,7 +598,7 @@ public final class ItemStatEngine {
                     for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
-                        if (!has(src, minF) && !has(src, maxF)) continue;
+                        if (!has(src, minF)) continue;
                         double mn = get(src, minF), mx = get(src, maxF);
                         double jMn = Jitter.charJitter(mn, pcts[i], rng);
                         double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
@@ -702,6 +703,10 @@ public final class ItemStatEngine {
                 case RETALREFLEX:
                 case OFFREFLEX: {
                     String minF = e.field + "Min";
+                    // A base retaliation over time with no duration is not a stat: the game neither
+                    // shows nor rolls it (two faction focuses carry retaliationSlowFireMin alone). The
+                    // same rule the damage over time already follows.
+                    if (e.kind == Kind.RETALDUR && has(values, minF) && !has(values, e.field + "DurationMin")) break;
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;

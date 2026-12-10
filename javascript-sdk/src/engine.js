@@ -483,14 +483,16 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         if (e.field === 'offensivePhysical' && typeof text['Class'] === 'string' && text['Class'].startsWith('Weapon'))
           break; // weapon base physical: fixed
         const minF = e.field + 'Min', maxF = e.field + 'Max', chF = e.field + 'Chance';
-        const anyPresent = has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
-          || has(sValues, minF) || has(sValues, maxF) || has(mValues, minF) || has(mValues, maxF);
+        // A source with a Max but no Min is no damage at all: the game neither shows nor
+        // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,
+        // and every other stat on them needs the draw it would have taken).
+        const anyPresent = has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF);
         if (!anyPresent) break;
         drawSkillEarly();
         let fMin = 0.0, fSpread = 0.0, anyDrawn = false;
         const accumulateFlat = (src, pct, active, isBase) => {
           if (!active) return;
-          if (!has(src, minF) && !has(src, maxF)) return;
+          if (!has(src, minF)) return;
           const mn = get(src, minF), mx = get(src, maxF);
           const jMn = jitterChar(mn, pct, rng);
           const jSpread = jitterChar(Math.max(0.0, mx - mn), pct, rng);
@@ -597,7 +599,11 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
       case 'RetalDur':
       case 'RetalReflex':
       case 'OffReflex': {
+        // A base retaliation over time with no duration is not a stat: the game neither
+        // shows nor rolls it (two faction focuses carry retaliationSlowFireMin alone). The
+        // same rule the damage over time already follows.
         const minF = e.field + 'Min';
+        if (e.kind === 'RetalDur' && has(values, minF) && !has(values, e.field + 'DurationMin')) break;
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
         drawSkillEarly();
         let tot = 0.0;

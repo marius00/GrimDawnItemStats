@@ -692,10 +692,11 @@ public static class ItemStatEngine
                         && cls.StartsWith("Weapon", StringComparison.Ordinal))
                         break; // weapon base physical: 0 draws, shown as base range (fixed)
                     string minF = e.Field + "Min", maxF = e.Field + "Max";
-                    bool anyPresent = values.ContainsKey(minF) || values.ContainsKey(maxF)
-                        || pValues.ContainsKey(minF) || pValues.ContainsKey(maxF)
-                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF)
-                        || mValues.ContainsKey(minF) || mValues.ContainsKey(maxF);
+                    // A source with a Max but no Min is no damage at all: the game neither shows nor
+                    // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,
+                    // and every other stat on them needs the draw it would have taken).
+                    bool anyPresent = values.ContainsKey(minF) || pValues.ContainsKey(minF)
+                        || sValues.ContainsKey(minF) || mValues.ContainsKey(minF);
                     if (!anyPresent) break;
                     DrawSkillEarly();
                     // The value-array pair is (min, spread) where spread = max(0, max - min).
@@ -713,8 +714,7 @@ public static class ItemStatEngine
                     void AccumulateFlat(Dictionary<string, double> src, double pct, bool active, bool isBase)
                     {
                         if (!active) return;
-                        bool hasMin = src.ContainsKey(minF), hasMax = src.ContainsKey(maxF);
-                        if (!hasMin && !hasMax) return;
+                        if (!src.ContainsKey(minF)) return;
                         double mn = src.GetValueOrDefault(minF, 0.0), mx = src.GetValueOrDefault(maxF, 0.0);
                         double jMn = Jitter.Char(mn, pct, rng);
                         double jSpread = Jitter.Char(Math.Max(0.0, mx - mn), pct, rng);
@@ -858,7 +858,11 @@ public static class ItemStatEngine
                     // Chance stay fixed (taken from whichever source has them, base first). OffReflex
                     // is mechanically identical to RetalReflex: Min = seconds, one jittered draw (no
                     // scale), Chance fixed.
+                    // A base retaliation over time with no duration is not a stat: the game neither
+                    // shows nor rolls it (two faction focuses carry retaliationSlowFireMin alone). The
+                    // same rule the damage over time already follows.
                     string minF = e.Field + "Min";
+                    if (e.Kind == Kind.RetalDur && values.ContainsKey(minF) && !values.ContainsKey(e.Field + "DurationMin")) break;
                     bool present = values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF);
                     if (!present) break;
                     DrawSkillEarly();

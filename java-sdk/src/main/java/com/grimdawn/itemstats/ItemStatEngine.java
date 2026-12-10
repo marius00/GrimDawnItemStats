@@ -724,12 +724,15 @@ public final class ItemStatEngine {
                         double[] parts = drawParts(minF, values, pValues, sValues, mValues, hasPrefix, hasSuffix, hasModifier,
                                 baseJitterPct, pfxPct, sfxPct, modPct, rng);
                         Double t = splitChance(e.field, parts, asArray(values, pValues, sValues, mValues),
-                                e.kind == Kind.RETALREFLEX ? SHAPE_NONE : SHAPE_ROUND, sp, procLines, splitChance);
+                                e.kind == Kind.RETALDUR ? SHAPE_ROUND : SHAPE_NONE, sp, procLines, splitChance);
                         if (t == null) break;
                         tot = t;
                     }
 
-                    result.put(minF, e.kind == Kind.RETALREFLEX ? tot : roundAway(tot));
+                    // Only a retaliation over time rounds its rolled value. A target's stun, freeze and the
+                    // like keep the fraction: Juggernaut's 0.7 s stun rolls to the 1.7 s the game shows
+                    // (rounded, it read 2), and every other base of theirs is whole.
+                    result.put(minF, e.kind == Kind.RETALDUR ? roundAway(tot) : tot);
                     String[] comps = e.kind == Kind.RETALDUR ? new String[] { "DurationMin", "Chance" } : new String[] { "Chance" };
                     for (String comp : comps) {
                         String cf = e.field + comp;

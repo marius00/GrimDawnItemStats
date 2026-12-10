@@ -882,12 +882,15 @@ public static class ItemStatEngine
                     }
                     else
                     {
-                        var t = SplitChance(e.Field, DrawParts(minF), e.Kind == Kind.RetalReflex ? v => v : RoundAway);
+                        var t = SplitChance(e.Field, DrawParts(minF), e.Kind == Kind.RetalDur ? RoundAway : v => v);
                         if (t is null) break;
                         tot = t.Value;
                     }
 
-                    result[minF] = e.Kind == Kind.RetalReflex ? tot : Math.Round(tot, MidpointRounding.AwayFromZero);
+                    // Only a retaliation over time rounds its rolled value. A target's stun, freeze and the
+                    // like keep the fraction: Juggernaut's 0.7 s stun rolls to the 1.7 s the game shows
+                    // (rounded, it read 2), and every other base of theirs is whole.
+                    result[minF] = e.Kind == Kind.RetalDur ? Math.Round(tot, MidpointRounding.AwayFromZero) : tot;
                     foreach (var comp in e.Kind == Kind.RetalDur ? new[] { "DurationMin", "Chance" } : new[] { "Chance" })
                     {
                         string cf = e.Field + comp;

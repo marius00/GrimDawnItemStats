@@ -615,12 +615,15 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           }
           result[maxF] = roundAway(tot) + roundAway(spread);
         } else {
-          const t = splitChanceParts(e.field, drawParts(minF), e.kind === 'RetalReflex' ? identity : roundAway);
+          const t = splitChanceParts(e.field, drawParts(minF), e.kind === 'RetalDur' ? roundAway : identity);
           if (t === null) break;
           tot = t;
         }
 
-        result[minF] = e.kind === 'RetalReflex' ? tot : roundAway(tot);
+        // Only a retaliation over time rounds its rolled value. A target's stun, freeze and the
+        // like keep the fraction: Juggernaut's 0.7 s stun rolls to the 1.7 s the game shows
+        // (rounded, it read 2), and every other base of theirs is whole.
+        result[minF] = e.kind === 'RetalDur' ? roundAway(tot) : tot;
         const comps = e.kind === 'RetalDur' ? ['DurationMin', 'Chance'] : ['Chance'];
         for (const comp of comps) {
           const cf = e.field + comp;

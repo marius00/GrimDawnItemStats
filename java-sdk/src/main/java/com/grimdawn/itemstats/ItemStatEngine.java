@@ -958,7 +958,12 @@ public final class ItemStatEngine {
             if (result.containsKey(field)) continue;
             if (splitChance.contains(field)) continue;
             if (isFixed(field) && startsWithAny(field, STAT_PREFIXES)) {
-                if (has(values, field)) result.put(field, get(values, field));
+                // Energy Regenerated per second does not roll, but every source of it adds up: the
+                // game shows a base's 3.8 and a prefix's 1.8 as 5.6 (32 items, every one a sum).
+                // The other fixed fields keep the first source's value, as before.
+                if (field.equals("characterManaRegen")) {
+                    result.put(field, get(values, field) + get(pValues, field) + get(sValues, field) + get(mValues, field));
+                } else if (has(values, field)) result.put(field, get(values, field));
                 else if (has(pValues, field)) result.put(field, get(pValues, field));
                 else if (has(sValues, field)) result.put(field, get(sValues, field));
                 else if (has(mValues, field)) result.put(field, get(mValues, field));

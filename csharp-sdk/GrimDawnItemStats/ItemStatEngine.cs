@@ -1155,7 +1155,13 @@ public static class ItemStatEngine
             if (splitChance.Contains(field)) continue;
             if (IsFixed(field) && StatPrefixes.Any(p => field.StartsWith(p, StringComparison.Ordinal)))
             {
-                if (values.TryGetValue(field, out var bval)) result[field] = bval;
+                // Energy Regenerated per second does not roll, but every source of it adds up: the
+                // game shows a base's 3.8 and a prefix's 1.8 as 5.6 (32 items, every one a sum).
+                // The other fixed fields keep the first source's value, as before.
+                if (field == "characterManaRegen")
+                    result[field] = values.GetValueOrDefault(field) + pValues.GetValueOrDefault(field)
+                        + sValues.GetValueOrDefault(field) + mValues.GetValueOrDefault(field);
+                else if (values.TryGetValue(field, out var bval)) result[field] = bval;
                 else if (pValues.TryGetValue(field, out var pval)) result[field] = pval;
                 else if (sValues.TryGetValue(field, out var sval)) result[field] = sval;
                 else if (mValues.TryGetValue(field, out var mval)) result[field] = mval;

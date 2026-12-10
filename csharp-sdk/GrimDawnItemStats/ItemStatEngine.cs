@@ -691,6 +691,13 @@ public static class ItemStatEngine
                         && text.TryGetValue("Class", out var cls)
                         && cls.StartsWith("Weapon", StringComparison.Ordinal))
                         break; // weapon base physical: 0 draws, shown as base range (fixed)
+                    // An affix's weapon physical damage on armour or jewellery is not a stat: the game
+                    // neither shows nor rolls it (278 game-built items with a weapon prefix on a non-weapon
+                    // match only with no draw for it). A shield still draws and shows it.
+                    if (e.Field == "offensiveBonusPhysical"
+                        && text.TryGetValue("Class", out var bcls)
+                        && bcls.StartsWith("Armor", StringComparison.Ordinal))
+                        break;
                     string minF = e.Field + "Min", maxF = e.Field + "Max";
                     // A source with a Max but no Min is no damage at all: the game neither shows nor
                     // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,

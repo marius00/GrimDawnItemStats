@@ -482,6 +482,11 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
       case 'Flat': {
         if (e.field === 'offensivePhysical' && typeof text['Class'] === 'string' && text['Class'].startsWith('Weapon'))
           break; // weapon base physical: fixed
+        // An affix's weapon physical damage on armour or jewellery is not a stat: the game
+        // neither shows nor rolls it (278 game-built items with a weapon prefix on a non-weapon
+        // match only with no draw for it). A shield still draws and shows it.
+        if (e.field === 'offensiveBonusPhysical' && typeof text['Class'] === 'string' && text['Class'].startsWith('Armor'))
+          break;
         const minF = e.field + 'Min', maxF = e.field + 'Max', chF = e.field + 'Chance';
         // A source with a Max but no Min is no damage at all: the game neither shows nor
         // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,

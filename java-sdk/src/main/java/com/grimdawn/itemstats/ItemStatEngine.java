@@ -584,6 +584,13 @@ public final class ItemStatEngine {
                         String cls = text.get("Class");
                         if (cls != null && cls.startsWith("Weapon")) break;
                     }
+                    // An affix's weapon physical damage on armour or jewellery is not a stat: the game
+                    // neither shows nor rolls it (278 game-built items with a weapon prefix on a non-weapon
+                    // match only with no draw for it). A shield still draws and shows it.
+                    if (e.field.equals("offensiveBonusPhysical")) {
+                        String cls = text.get("Class");
+                        if (cls != null && cls.startsWith("Armor")) break;
+                    }
                     String minF = e.field + "Min", maxF = e.field + "Max", chF = e.field + "Chance";
                     // A source with a Max but no Min is no damage at all: the game neither shows nor
                     // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,

@@ -148,6 +148,8 @@ const SKILL_EARLY = new Set(['skillCooldownReduction', 'skillManaCostReduction']
 
 // Pseudo-field for the affix armour draw; reported as AFFIX_ARMOR_FIELD.
 const AFFIX_ARMOR = 'defensiveProtection';
+// An affix's other armour field, drawn and shown with AFFIX_ARMOR.
+const AFFIX_BONUS_ARMOR = 'defensiveBonusProtection';
 /** Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line. */
 export const AFFIX_ARMOR_FIELD = 'defensiveProtectionBonus';
 const AFFIX_ARMOR_JITTER = 20.0;
@@ -723,11 +725,18 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         const f = e.field;
         if (e.kind === 'Def' && f === AFFIX_ARMOR) {
           let armor = 0.0, anyArmor = false;
+          // An affix's defensiveBonusProtection is the same armour: drawn in this slot at the same
+          // 20%, added to the same "+N Armor" line (82 game-built items with an a036a/a043a/a048a
+          // suffix; all 82 shown values, and the resistances after them, match only this way, not
+          // at the affix's own jitter). On a base record it stays fixed and takes no draw.
           for (const [src, active] of [[pValues, hasPrefix], [sValues, hasSuffix], [mValues, hasModifier]]) {
-            if (!active || !has(src, f)) continue;
-            if (!anyArmor) drawSkillEarly();
-            anyArmor = true;
-            armor += jitterChar(src[f], AFFIX_ARMOR_JITTER, rng);
+            if (!active) continue;
+            for (const af of [f, AFFIX_BONUS_ARMOR]) {
+              if (!has(src, af)) continue;
+              if (!anyArmor) drawSkillEarly();
+              anyArmor = true;
+              armor += jitterChar(src[af], AFFIX_ARMOR_JITTER, rng);
+            }
           }
           if (anyArmor) result[AFFIX_ARMOR_FIELD] = armor;
           break;

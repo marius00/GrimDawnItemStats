@@ -233,6 +233,8 @@ public final class ItemStatEngine {
     /** Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line. */
     public static final String AFFIX_ARMOR_FIELD = "defensiveProtectionBonus";
     private static final double AFFIX_ARMOR_JITTER = 20.0;
+    /** An affix's other armour field, drawn and shown with {@link #AFFIX_ARMOR}. */
+    private static final String AFFIX_BONUS_ARMOR = "defensiveBonusProtection";
 
     private static final Set<String> FIXED = new HashSet<String>(Arrays.asList(
         "characterBaseAttackSpeed", "characterManaRegen", "characterConstitution", "characterAttackSpeed",
@@ -845,11 +847,18 @@ public final class ItemStatEngine {
                         boolean anyArmor = false;
                         Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
                         boolean[] active = { false, hasPrefix, hasSuffix, hasModifier };
+                        // An affix's defensiveBonusProtection is the same armour: drawn in this slot at the same
+                        // 20%, added to the same "+N Armor" line (82 game-built items with an a036a/a043a/a048a
+                        // suffix; all 82 shown values, and the resistances after them, match only this way, not
+                        // at the affix's own jitter). On a base record it stays fixed and takes no draw.
                         for (int i = 1; i < 4; i++) {
-                            if (!active[i] || !has(srcs[i], f)) continue;
-                            if (!anyArmor) earlyDrawer.draw();
-                            anyArmor = true;
-                            armor += Jitter.charJitter(get(srcs[i], f), AFFIX_ARMOR_JITTER, rng);
+                            if (!active[i]) continue;
+                            for (String af : new String[] { f, AFFIX_BONUS_ARMOR }) {
+                                if (!has(srcs[i], af)) continue;
+                                if (!anyArmor) earlyDrawer.draw();
+                                anyArmor = true;
+                                armor += Jitter.charJitter(get(srcs[i], af), AFFIX_ARMOR_JITTER, rng);
+                            }
                         }
                         if (anyArmor) result.put(AFFIX_ARMOR_FIELD, armor);
                         break;

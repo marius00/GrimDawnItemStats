@@ -357,6 +357,8 @@ public static class ItemStatEngine
     // Fields that are present on items but never draw (echoed at base value).
     // Pseudo-field for the affix armour draw; reported as AffixArmorField.
     private const string AffixArmor = "defensiveProtection";
+    /// <summary>An affix's other armour field, drawn and shown with AffixArmor.</summary>
+    private const string AffixBonusArmor = "defensiveBonusProtection";
     /// <summary>Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line.</summary>
     public const string AffixArmorField = "defensiveProtectionBonus";
     private const double AffixArmorJitter = 20.0;
@@ -1010,12 +1012,20 @@ public static class ItemStatEngine
                     {
                         double armor = 0.0;
                         bool anyArmor = false;
+                        // An affix's defensiveBonusProtection is the same armour: drawn in this slot at the same
+                        // 20%, added to the same "+N Armor" line (82 game-built items with an a036a/a043a/a048a
+                        // suffix; all 82 shown values, and the resistances after them, match only this way, not
+                        // at the affix's own jitter). On a base record it stays fixed and takes no draw.
                         void AccumulateArmor(Dictionary<string, double> src, bool active)
                         {
-                            if (!active || !src.TryGetValue(AffixArmor, out var a)) return;
-                            if (!anyArmor) DrawSkillEarly();
-                            anyArmor = true;
-                            armor += Jitter.Char(a, AffixArmorJitter, rng);
+                            if (!active) return;
+                            foreach (var af in new[] { AffixArmor, AffixBonusArmor })
+                            {
+                                if (!src.TryGetValue(af, out var a)) continue;
+                                if (!anyArmor) DrawSkillEarly();
+                                anyArmor = true;
+                                armor += Jitter.Char(a, AffixArmorJitter, rng);
+                            }
                         }
                         AccumulateArmor(pValues, hasPrefix);
                         AccumulateArmor(sValues, hasSuffix);

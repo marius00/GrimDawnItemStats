@@ -58,16 +58,42 @@ public final class ItemStatEngine {
         }
     }
 
+    /**
+     * One damage conversion: an item can convert more than one kind of damage under the same field
+     * (the base's Physical to Cold and an affix's Physical to Acid), and the game shows each pair as
+     * its own line. Sources with the same pair sum into one.
+     */
+    static final class ConversionLine {
+        final String field;
+        final String inType;
+        final String outType;
+        final double value;
+
+        ConversionLine(String field, String inType, String outType, double value) {
+            this.field = field;
+            this.inType = inType;
+            this.outType = outType;
+            this.value = value;
+        }
+    }
+
     /** Result of a roll. */
     public static final class Result {
         public final Map<String, Double> stats;
         public final List<String> unmodeledFields;
         final List<ProcLine> procLines;
+        final List<ConversionLine> conversionLines;
 
         Result(Map<String, Double> stats, List<String> unmodeledFields, List<ProcLine> procLines) {
+            this(stats, unmodeledFields, procLines, new ArrayList<ConversionLine>());
+        }
+
+        Result(Map<String, Double> stats, List<String> unmodeledFields, List<ProcLine> procLines,
+               List<ConversionLine> conversionLines) {
             this.stats = stats;
             this.unmodeledFields = unmodeledFields;
             this.procLines = procLines;
+            this.conversionLines = conversionLines;
         }
     }
 
@@ -197,8 +223,16 @@ public final class ItemStatEngine {
     private static final Set<String> SKILL_EARLY = new java.util.LinkedHashSet<String>(Arrays.asList(
         "skillCooldownReduction", "skillManaCostReduction"));
 
+    // offensiveTotalDamageModifier (+% All Damage) DOES take attributeScalePercent: checked in game on five
+    // items (e.g. Preserver Crest, scale 40: record 37 -> 51). Only crit damage stays unscaled.
     private static final Set<String> NON_SCALING = new HashSet<String>(Arrays.asList(
-        "offensiveCritDamageModifier", "offensiveTotalDamageModifier"));
+        "offensiveCritDamageModifier"));
+
+    /** Pseudo-field for the affix armour draw; reported as {@link #AFFIX_ARMOR_FIELD}. */
+    private static final String AFFIX_ARMOR = "defensiveProtection";
+    /** Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line. */
+    public static final String AFFIX_ARMOR_FIELD = "defensiveProtectionBonus";
+    private static final double AFFIX_ARMOR_JITTER = 20.0;
 
     private static final Set<String> FIXED = new HashSet<String>(Arrays.asList(
         "characterBaseAttackSpeed", "characterManaRegen", "characterConstitution", "characterAttackSpeed",
@@ -225,17 +259,40 @@ public final class ItemStatEngine {
         List<OrderEntry> order = new ArrayList<OrderEntry>();
         for (String f : CHAR) order.add(new OrderEntry(Kind.CHAR, f, false));
         for (String f : FLAT) order.add(new OrderEntry(Kind.FLAT, f, true));
+        // Rolled stats that sit outside the type tables. Each slot was measured in game against
+        // tooltips of 56 test items (all rolled values reproduced); the kind says how it rolls.
+        // % of current life (Min/Max pair, scaled), after the flat damage pairs.
+        order.add(new OrderEntry(Kind.FLAT, "offensivePercentCurrentLife", true));
         for (String f : SLOWFLAT) order.add(new OrderEntry(Kind.SLOWFLAT, f, true));
+        // Energy burn (one value, scaled), after the flat damage-over-time pairs.
+        order.add(new OrderEntry(Kind.OFFSLOW, "offensiveManaBurnDrain", true));
         for (String f : DMG) order.add(new OrderEntry(Kind.DMG, f, !NON_SCALING.contains(f)));
         for (String f : LEECH) order.add(new OrderEntry(Kind.LEECH, f, false));
         for (String f : OFFREFLEX) order.add(new OrderEntry(Kind.OFFREFLEX, f, false));
+        // Confuse target (seconds, Min/Max pair, unscaled) and +% stun duration (scaled).
+        order.add(new OrderEntry(Kind.RETALFLAT, "offensiveConfusion", false));
+        order.add(new OrderEntry(Kind.DMG, "offensiveStunModifier", true));
         for (int i = 0; i < OFFSLOW_FIELD.length; i++) order.add(new OrderEntry(Kind.OFFSLOW, OFFSLOW_FIELD[i], OFFSLOW_SCALED[i]));
+        // Reduced target's armour (one value, unscaled; duration and chance fixed).
+        order.add(new OrderEntry(Kind.OFFREDUC, "offensiveSlowDefensiveReduction", false));
         for (String f : OFFREDUC) order.add(new OrderEntry(Kind.OFFREDUC, f, false));
+        // Target fumble (one value, unscaled; duration fixed).
+        order.add(new OrderEntry(Kind.OFFREFLEX, "offensiveFumble", false));
         for (String f : RETALFLAT) order.add(new OrderEntry(Kind.RETALFLAT, f, false));
         for (String f : RETALDUR) order.add(new OrderEntry(Kind.RETALDUR, f, false));
+        // Energy leech retaliation over time (per-second value rolled, duration fixed).
+        order.add(new OrderEntry(Kind.RETALDUR, "retaliationSlowManaLeach", false));
         for (String f : RETALMOD) order.add(new OrderEntry(Kind.RETALMOD, f, false));
         for (String f : RETALDUR_PCT) order.add(new OrderEntry(Kind.RETALDUR, f, false));
         for (String f : RETALREFLEX) order.add(new OrderEntry(Kind.RETALREFLEX, f, false));
+        // Terrify retaliation (seconds, unscaled).
+        order.add(new OrderEntry(Kind.RETALREFLEX, "retaliationFear", false));
+        // Armour from an affix ("+9 Armor" under a belt's own fixed "62 Armor"): rolled even though
+        // the two affixes that carry it have no lootRandomizerJitter, unlike every other field on a
+        // jitter-less affix. Measured in game on four belts (two seeds of an armour-chance belt, two of
+        // a plain one): each needs exactly this one draw before the resistances, and every jitter from
+        // 10% to 20% reproduces all twelve values while 25% does not. The base's own armour stays fixed.
+        order.add(new OrderEntry(Kind.DEF, AFFIX_ARMOR, false));
         for (String f : DEF) order.add(new OrderEntry(Kind.DEF, f, false));
         for (String f : RETAL_DAMAGE_MULT_POST_DEF) order.add(new OrderEntry(Kind.RETALMOD, f, false));
         for (String f : CONV) order.add(new OrderEntry(Kind.CONV, f, false));
@@ -319,6 +376,18 @@ public final class ItemStatEngine {
         return x < 0 ? -Math.round(-x) : Math.round(x);
     }
 
+    /** The numeric fields of a record without those equal to 0 (text fields are kept). */
+    private static Map<String, Double> dropZeros(Map<String, Double> m, Map<String, String> text) {
+        Map<String, Double> out = new HashMap<String, Double>();
+        for (Map.Entry<String, Double> kv : m.entrySet()) {
+            Double v = kv.getValue();
+            if ((v != null && v.doubleValue() != 0.0) || (text != null && text.containsKey(kv.getKey()))) {
+                out.put(kv.getKey(), v);
+            }
+        }
+        return out;
+    }
+
     private static boolean has(Map<String, Double> m, String f) {
         return m.containsKey(f);
     }
@@ -387,6 +456,7 @@ public final class ItemStatEngine {
     public static Result computePetBonus(List<PetBonusSource> sources, long seed) {
         Map<String, Double> merged = new HashMap<String, Double>();
         List<ProcLine> procLines = new ArrayList<ProcLine>();
+        List<ConversionLine> conversionLines = new ArrayList<ConversionLine>();
         List<String> unmodeled = new ArrayList<String>();
 
         for (PetBonusSource source : sources) {
@@ -408,13 +478,14 @@ public final class ItemStatEngine {
                 }
             }
             procLines.addAll(one.procLines);
+            conversionLines.addAll(one.conversionLines);
             for (String f : one.unmodeledFields) {
                 if (!unmodeled.contains(f)) unmodeled.add(f);
             }
         }
 
         Collections.sort(unmodeled);
-        return new Result(merged, unmodeled, procLines);
+        return new Result(merged, unmodeled, procLines, conversionLines);
     }
 
     /**
@@ -462,6 +533,13 @@ public final class ItemStatEngine {
         if (pValues == null) { pValues = new HashMap<String, Double>(); pText = new HashMap<String, String>(); }
         if (sValues == null) { sValues = new HashMap<String, Double>(); sText = new HashMap<String, String>(); }
         if (mValues == null) { mValues = new HashMap<String, Double>(); mText = new HashMap<String, String>(); }
+        // A field written as 0 is the same as a field left out. Raw DBR files carry explicit zeros
+        // ("offensiveColdChance,0,") that the game ignores; kept, a Chance of 0 turned an affix's
+        // flat damage into a "0% chance" line and dropped it from the item's own damage.
+        values = dropZeros(values, text);
+        pValues = dropZeros(pValues, pText);
+        sValues = dropZeros(sValues, sText);
+        mValues = dropZeros(mValues, mText);
 
         final double pfxPct = get(pValues, "lootRandomizerJitter");
         final double sfxPct = get(sValues, "lootRandomizerJitter");
@@ -473,8 +551,10 @@ public final class ItemStatEngine {
 
         final MinstdRandom rng = new MinstdRandom(seed);
         final Map<String, Double> result = new HashMap<String, Double>();
-        final List<String> affixPairFields = new ArrayList<String>();
         final List<ProcLine> procLines = new ArrayList<ProcLine>();
+        final List<ConversionLine> conversionLines = new ArrayList<ConversionLine>();
+        // Chance fields whose sources went onto their own "N% Chance of ..." lines: not echoed.
+        final Set<String> splitChance = new HashSet<String>();
         final Set<String> handledDur = new HashSet<String>();
 
         final boolean isOffhand = "WeaponArmor_Offhand".equals(text.get("Class"));
@@ -508,12 +588,10 @@ public final class ItemStatEngine {
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
                     double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
                     boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
-                    boolean[] isBase = { true, false, false, false };
                     for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
                         if (!has(src, minF) && !has(src, maxF)) continue;
-                        if (!isBase[i] && isOffhand) continue;
                         double mn = get(src, minF), mx = get(src, maxF);
                         double jMn = Jitter.charJitter(mn, pcts[i], rng);
                         double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
@@ -535,7 +613,6 @@ public final class ItemStatEngine {
                     break;
                 }
                 case SLOWFLAT: {
-                    if (isOffhand) break;
                     String minF = e.field + "Min", maxF = e.field + "Max", durF = e.field + "DurationMin", chF = e.field + "Chance";
                     if (has(values, minF) && !has(values, durF)) break;
                     if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
@@ -551,6 +628,7 @@ public final class ItemStatEngine {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
                         if (!has(src, minF) && !has(src, maxF)) continue;
+                        if (i == 0 && isOffhand) continue;
                         double mn = get(src, minF), mx = get(src, maxF);
                         double jMn = Jitter.charJitter(mn, pcts[i], rng);
                         double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
@@ -582,14 +660,34 @@ public final class ItemStatEngine {
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
                     double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
                     boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
+                    double[] mins = { Double.NaN, Double.NaN, Double.NaN, Double.NaN };
+                    double[] spreads = new double[4];
                     for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
                         if (!has(src, minF) && !has(src, maxF)) continue;
                         double mn = get(src, minF), mx = get(src, maxF);
-                        rMin += Jitter.charJitter(mn, pcts[i], rng);
-                        rSpread += Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
+                        mins[i] = Jitter.charJitter(mn, pcts[i], rng);
+                        spreads[i] = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
                     }
+                    // A "N% Chance of ... Retaliation" source beside a plain one is its own line.
+                    boolean split = chanceSplits(e.field, mins, srcs);
+                    boolean anyPlain = false;
+                    for (int i = 0; i < 4; i++) {
+                        if (Double.isNaN(mins[i])) continue;
+                        if (split && get(srcs[i], e.field + "Chance") > 0) {
+                            double pMin = trunc(mins[i]), pMax = trunc(mins[i] + spreads[i]);
+                            procLines.add(new ProcLine(e.field, pMin, pMax == pMin ? null : pMax,
+                                    has(srcs[i], e.field + "DurationMin") ? srcs[i].get(e.field + "DurationMin") : null,
+                                    srcs[i].get(e.field + "Chance")));
+                            continue;
+                        }
+                        anyPlain = true;
+                        rMin += mins[i];
+                        rSpread += spreads[i];
+                    }
+                    if (split) splitChance.add(e.field + "Chance");
+                    if (!anyPlain) break;
                     result.put(minF, trunc(rMin));
                     result.put(maxF, trunc(rMin + rSpread));
                     break;
@@ -601,15 +699,35 @@ public final class ItemStatEngine {
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
-                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
-                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
-                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
+                    String maxF = e.field + "Max";
+                    if (e.kind == Kind.OFFREFLEX && (has(values, maxF) || has(pValues, maxF) || has(sValues, maxF) || has(mValues, maxF))) {
+                        // A Min/Max pair (e.g. Malkadarr's Dreadblade, freeze 1-2 s): each source rolls its min and then
+                        // its spread, as for flat damage, so the upper end is rolled rather than copied from the record.
+                        double spread = 0.0;
+                        Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                        double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
+                        boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
+                        for (int i = 0; i < 4; i++) {
+                            if (!active[i] || !has(srcs[i], minF)) continue;
+                            double mn = get(srcs[i], minF);
+                            tot += Jitter.charJitter(mn, pcts[i], rng);
+                            spread += Jitter.charJitter(Math.max(0.0, get(srcs[i], maxF) - mn), pcts[i], rng);
+                        }
+                        result.put(maxF, roundAway(tot) + roundAway(spread));
+                    } else {
+                        double[] parts = drawParts(minF, values, pValues, sValues, mValues, hasPrefix, hasSuffix, hasModifier,
+                                baseJitterPct, pfxPct, sfxPct, modPct, rng);
+                        Double t = splitChance(e.field, parts, asArray(values, pValues, sValues, mValues),
+                                e.kind == Kind.RETALREFLEX ? SHAPE_NONE : SHAPE_ROUND, sp, procLines, splitChance);
+                        if (t == null) break;
+                        tot = t;
+                    }
 
                     result.put(minF, e.kind == Kind.RETALREFLEX ? tot : roundAway(tot));
                     String[] comps = e.kind == Kind.RETALDUR ? new String[] { "DurationMin", "Chance" } : new String[] { "Chance" };
                     for (String comp : comps) {
                         String cf = e.field + comp;
+                        if (splitChance.contains(cf)) continue;
                         if (has(values, cf)) result.put(cf, get(values, cf));
                         else if (has(pValues, cf)) result.put(cf, get(pValues, cf));
                         else if (has(sValues, cf)) result.put(cf, get(sValues, cf));
@@ -626,7 +744,7 @@ public final class ItemStatEngine {
                     double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
                     boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
                     String firstKey = null;
-                    int distinct = 0;
+                    Map<String, String[]> pairOf = new HashMap<String, String[]>();
                     for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         double v = get(srcs[i], e.field);
@@ -635,38 +753,47 @@ public final class ItemStatEngine {
                         if (inType == null || inType.isEmpty() || v == 0.0) continue;
                         earlyDrawer.draw();
                         String key = inType + " " + (outType == null ? "" : outType);
-                        if (!acc.containsKey(key)) { distinct++; if (firstKey == null) firstKey = key; }
+                        if (!acc.containsKey(key)) {
+                            if (firstKey == null) firstKey = key;
+                            pairOf.put(key, new String[] { inType, outType == null ? "" : outType });
+                        }
                         acc.put(key, (acc.containsKey(key) ? acc.get(key) : 0.0) + Jitter.conversion(v, pcts[i], rng));
                     }
                     if (firstKey == null) break;
+                    // The field carries the first pair, as it always has; every pair, the first
+                    // included, is also listed with its damage types so none is lost.
                     result.put(e.field, acc.get(firstKey));
-                    if (distinct > 1) affixPairFields.add(e.field + " (multiple distinct conversion type pairs)");
+                    for (Map.Entry<String, Double> kv : acc.entrySet()) {
+                        String[] pr = pairOf.get(kv.getKey());
+                        conversionLines.add(new ConversionLine(e.field, pr[0], pr[1], kv.getValue()));
+                    }
                     break;
                 }
                 case LEECH: {
                     String minF = e.field + "Min";
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
-                    double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
-                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
-                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
-                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
-                    result.put(minF, tot);
+                    double[] parts = drawParts(minF, values, pValues, sValues, mValues, hasPrefix, hasSuffix, hasModifier,
+                            baseJitterPct, pfxPct, sfxPct, modPct, rng);
+                    Double tot = splitChance(e.field, parts, asArray(values, pValues, sValues, mValues), SHAPE_NONE, sp,
+                            procLines, splitChance);
+                    if (tot != null) result.put(minF, tot);
                     break;
                 }
                 case OFFSLOW: {
                     String minF = e.field + "Min";
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
-                    double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
-                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
-                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
-                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
-                    result.put(minF, e.scales ? Jitter.applyScale(tot, sp) : roundAway(tot));
+                    double[] parts = drawParts(minF, values, pValues, sValues, mValues, hasPrefix, hasSuffix, hasModifier,
+                            baseJitterPct, pfxPct, sfxPct, modPct, rng);
+                    int shape = e.scales ? SHAPE_SCALE : SHAPE_ROUND;
+                    Double tot = splitChance(e.field, parts, asArray(values, pValues, sValues, mValues), shape, sp,
+                            procLines, splitChance);
+                    if (tot == null) break;
+                    result.put(minF, shape(shape, tot, sp));
                     for (String comp : new String[] { "DurationMin", "Chance" }) {
                         String cf = e.field + comp;
+                        if (splitChance.contains(cf)) continue;
                         if (has(values, cf)) result.put(cf, get(values, cf));
                         else if (has(pValues, cf)) result.put(cf, get(pValues, cf));
                         else if (has(sValues, cf)) result.put(cf, get(sValues, cf));
@@ -678,11 +805,11 @@ public final class ItemStatEngine {
                     String minF = e.field + "Min", durF = e.field + "DurationMin";
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
-                    double tot = 0.0;
-                    if (has(values, minF)) tot += Jitter.charJitter(get(values, minF), baseJitterPct, rng);
-                    if (hasPrefix && has(pValues, minF)) tot += Jitter.charJitter(get(pValues, minF), pfxPct, rng);
-                    if (hasSuffix && has(sValues, minF)) tot += Jitter.charJitter(get(sValues, minF), sfxPct, rng);
-                    if (hasModifier && has(mValues, minF)) tot += Jitter.charJitter(get(mValues, minF), modPct, rng);
+                    double[] parts = drawParts(minF, values, pValues, sValues, mValues, hasPrefix, hasSuffix, hasModifier,
+                            baseJitterPct, pfxPct, sfxPct, modPct, rng);
+                    Double tot = splitChance(e.field, parts, asArray(values, pValues, sValues, mValues), SHAPE_NONE, sp,
+                            procLines, splitChance);
+                    if (tot == null) break;
                     result.put(minF, tot);
                     if (has(values, durF)) result.put(durF, get(values, durF));
                     else if (has(pValues, durF)) result.put(durF, get(pValues, durF));
@@ -692,6 +819,20 @@ public final class ItemStatEngine {
                 }
                 default: {
                     String f = e.field;
+                    if (e.kind == Kind.DEF && f.equals(AFFIX_ARMOR)) {
+                        double armor = 0.0;
+                        boolean anyArmor = false;
+                        Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                        boolean[] active = { false, hasPrefix, hasSuffix, hasModifier };
+                        for (int i = 1; i < 4; i++) {
+                            if (!active[i] || !has(srcs[i], f)) continue;
+                            if (!anyArmor) earlyDrawer.draw();
+                            anyArmor = true;
+                            armor += Jitter.charJitter(get(srcs[i], f), AFFIX_ARMOR_JITTER, rng);
+                        }
+                        if (anyArmor) result.put(AFFIX_ARMOR_FIELD, armor);
+                        break;
+                    }
                     if (!(has(values, f) || has(pValues, f) || has(sValues, f) || has(mValues, f))) break;
                     if (e.kind != Kind.CHAR) earlyDrawer.draw();
                     double pv = get(pValues, f), sv = get(sValues, f), mv = get(mValues, f), bv = get(values, f);
@@ -720,6 +861,17 @@ public final class ItemStatEngine {
                         if (early) {
                             mj = hasModifier ? Jitter.skillJitter(mv, modPct, rng) : 0.0;
                             bj = Jitter.skillJitter(bv, baseJitterPct, rng);
+                            double[] parts = {
+                                has(values, f) ? bj : Double.NaN,
+                                skillEarly.containsKey("P:" + f) ? skillEarly.get("P:" + f) : Double.NaN,
+                                skillEarly.containsKey("S:" + f) ? skillEarly.get("S:" + f) : Double.NaN,
+                                hasModifier && has(mValues, f) ? mj : Double.NaN };
+                            Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                            if (chanceSplits(f, parts, srcs)) {
+                                Double t = splitChance(f, parts, srcs, SHAPE_NONE, sp, procLines, splitChance);
+                                if (t != null) result.put(f, t);
+                                break;
+                            }
                             result.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0) + mj + bj);
                             break;
                         }
@@ -740,6 +892,21 @@ public final class ItemStatEngine {
                         sj = hasSuffix ? Jitter.charJitter(sv, sfxPct, rng) : 0.0;
                         mj = hasModifier ? Jitter.charJitter(mv, modPct, rng) : 0.0;
                         bj = Jitter.charJitter(bv, baseJitterPct, rng);
+                    }
+                    if (!MODIFIER_CHANCE_SPLIT_FIELDS.contains(f)) {
+                        // A "N% Chance of ..." source beside a plain one of the same stat is its own line.
+                        double[] parts = {
+                            has(values, f) ? bj : Double.NaN,
+                            hasPrefix && has(pValues, f) ? pj : Double.NaN,
+                            hasSuffix && has(sValues, f) ? sj : Double.NaN,
+                            hasModifier && has(mValues, f) ? mj : Double.NaN };
+                        Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
+                        if (chanceSplits(f, parts, srcs)) {
+                            Double t = splitChance(f, parts, srcs, e.scales ? SHAPE_SCALE : SHAPE_NONE, sp,
+                                    procLines, splitChance);
+                            if (t != null) result.put(f, e.scales ? Jitter.applyScale(t, sp) : t);
+                            break;
+                        }
                     }
                     if (MODIFIER_CHANCE_SPLIT_FIELDS.contains(f) && (hasPrefix || hasSuffix || hasModifier)) {
                         String chF = f + "Chance";
@@ -774,6 +941,7 @@ public final class ItemStatEngine {
         allFields.addAll(mValues.keySet());
         for (String field : allFields) {
             if (result.containsKey(field)) continue;
+            if (splitChance.contains(field)) continue;
             if (isFixed(field) && startsWithAny(field, STAT_PREFIXES)) {
                 if (has(values, field)) result.put(field, get(values, field));
                 else if (has(pValues, field)) result.put(field, get(pValues, field));
@@ -783,10 +951,75 @@ public final class ItemStatEngine {
                 unmodeled.add(field);
             }
         }
-        for (String f : affixPairFields) unmodeled.add(f + " [affix pair field, not modeled]");
         Collections.sort(unmodeled);
 
-        return new Result(result, unmodeled, procLines);
+        return new Result(result, unmodeled, procLines, conversionLines);
+    }
+
+    private static final int SHAPE_NONE = 0, SHAPE_ROUND = 1, SHAPE_SCALE = 2;
+
+    private static double shape(int shape, double v, double sp) {
+        if (shape == SHAPE_SCALE) return Jitter.applyScale(v, sp);
+        if (shape == SHAPE_ROUND) return roundAway(v);
+        return v;
+    }
+
+    /**
+     * Each source's jittered value for a single-value field, drawn base, prefix, suffix, modifier;
+     * NaN for a source that does not carry it (and so draws nothing).
+     */
+    private static double[] drawParts(String key, Map<String, Double> values, Map<String, Double> pValues,
+                                      Map<String, Double> sValues, Map<String, Double> mValues,
+                                      boolean hasPrefix, boolean hasSuffix, boolean hasModifier,
+                                      double baseJitterPct, double pfxPct, double sfxPct, double modPct,
+                                      MinstdRandom rng) {
+        double[] parts = { Double.NaN, Double.NaN, Double.NaN, Double.NaN };
+        if (has(values, key)) parts[0] = Jitter.charJitter(get(values, key), baseJitterPct, rng);
+        if (hasPrefix && has(pValues, key)) parts[1] = Jitter.charJitter(get(pValues, key), pfxPct, rng);
+        if (hasSuffix && has(sValues, key)) parts[2] = Jitter.charJitter(get(sValues, key), sfxPct, rng);
+        if (hasModifier && has(mValues, key)) parts[3] = Jitter.charJitter(get(mValues, key), modPct, rng);
+        return parts;
+    }
+
+    /**
+     * True when a "N% Chance of ..." source sits beside another source of the same stat. The game
+     * shows the chance source on its own line then, never added into the other's figure: measured
+     * in game on a Maleficus whose prefix gives 13 Reduced target's Resistances and whose suffix
+     * gives an 8% Chance of 23 (two lines, not 36).
+     */
+    private static boolean chanceSplits(String field, double[] parts, Map<String, Double>[] srcs) {
+        int n = 0, c = 0;
+        for (int i = 0; i < 4; i++) {
+            if (Double.isNaN(parts[i])) continue;
+            n++;
+            if (get(srcs[i], field + "Chance") > 0) c++;
+        }
+        return n >= 2 && c > 0;
+    }
+
+    /**
+     * Sums the sources' parts, except that when {@link #chanceSplits} holds each chance-bearing
+     * source becomes its own proc line (its value shaped as the total would be). Returns the total
+     * of the parts left, or null when none is left.
+     */
+    private static Double splitChance(String field, double[] parts, Map<String, Double>[] srcs, int shape, double sp,
+                                      List<ProcLine> procLines, Set<String> splitChance) {
+        boolean split = chanceSplits(field, parts, srcs);
+        double tot = 0.0;
+        boolean any = false;
+        for (int i = 0; i < 4; i++) {
+            if (Double.isNaN(parts[i])) continue;
+            if (split && get(srcs[i], field + "Chance") > 0) {
+                String durF = field + "DurationMin";
+                procLines.add(new ProcLine(field, shape(shape, parts[i], sp), null,
+                        has(srcs[i], durF) ? srcs[i].get(durF) : null, srcs[i].get(field + "Chance")));
+                continue;
+            }
+            any = true;
+            tot += parts[i];
+        }
+        if (split) splitChance.add(field + "Chance");
+        return any ? Double.valueOf(tot) : null;
     }
 
     @SuppressWarnings("unchecked")
@@ -829,16 +1062,18 @@ public final class ItemStatEngine {
             if (pfxHasSkill) {
                 for (String f : SKILL_EARLY) {
                     if (pValues.containsKey(f)) {
-                        skillEarly.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0)
-                                + Jitter.skillJitter(pValues.get(f), pfxPct, rng));
+                        double j = Jitter.skillJitter(pValues.get(f), pfxPct, rng);
+                        skillEarly.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0) + j);
+                        skillEarly.put("P:" + f, j);
                     }
                 }
             }
             if (sfxHasSkill) {
                 for (String f : SKILL_EARLY) {
                     if (sValues.containsKey(f)) {
-                        skillEarly.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0)
-                                + Jitter.skillJitter(sValues.get(f), sfxPct, rng));
+                        double j = Jitter.skillJitter(sValues.get(f), sfxPct, rng);
+                        skillEarly.put(f, (skillEarly.containsKey(f) ? skillEarly.get(f) : 0.0) + j);
+                        skillEarly.put("S:" + f, j);
                     }
                 }
             }

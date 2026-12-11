@@ -759,36 +759,53 @@ public final class ItemStatEngine {
                     break;
                 }
                 case CONV: {
-                    String sfx = e.field.endsWith("2") ? "2" : "";
-                    String inKey = "conversionInType" + sfx, outKey = "conversionOutType" + sfx;
-                    Map<String, Double> acc = new LinkedHashMap<String, Double>();
+                    // Both conversion slots are drawn together, record by record: the base's first
+                    // and second, then the prefix's, the suffix's and the modifier's. Drawn slot by
+                    // slot instead (every record's first, then every record's second), an affixed
+                    // item with a second base conversion read the draws crossed: c205_gun1h with
+                    // b_wpn009 (Physical to Fire 27 and Fire to Acid 37 in game, 26 and 38) and
+                    // c022_axe with ao012c (Physical to Aether 32 and Cold to Vitality 51, both 37).
+                    if (e.field.endsWith("2")) break;
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
                     Map<String, String>[] texts = asTextArray(text, pText, sText, mText);
                     double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
                     boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
-                    String firstKey = null;
-                    Map<String, String[]> pairOf = new HashMap<String, String[]>();
+                    List<Map<String, Double>> accs = new ArrayList<Map<String, Double>>();
+                    List<Map<String, String[]>> pairOfs = new ArrayList<Map<String, String[]>>();
+                    String[] firstKeys = new String[CONV.length];
+                    for (int f = 0; f < CONV.length; f++) {
+                        accs.add(new LinkedHashMap<String, Double>());
+                        pairOfs.add(new HashMap<String, String[]>());
+                    }
                     for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
-                        double v = get(srcs[i], e.field);
-                        String inType = texts[i].get(inKey);
-                        String outType = texts[i].get(outKey);
-                        if (inType == null || inType.isEmpty() || v == 0.0) continue;
-                        earlyDrawer.draw();
-                        String key = inType + " " + (outType == null ? "" : outType);
-                        if (!acc.containsKey(key)) {
-                            if (firstKey == null) firstKey = key;
-                            pairOf.put(key, new String[] { inType, outType == null ? "" : outType });
+                        for (int f = 0; f < CONV.length; f++) {
+                            String field = CONV[f];
+                            String sfx = field.endsWith("2") ? "2" : "";
+                            double v = get(srcs[i], field);
+                            String inType = texts[i].get("conversionInType" + sfx);
+                            String outType = texts[i].get("conversionOutType" + sfx);
+                            if (inType == null || inType.isEmpty() || v == 0.0) continue;
+                            earlyDrawer.draw();
+                            String key = inType + " " + (outType == null ? "" : outType);
+                            Map<String, Double> acc = accs.get(f);
+                            if (!acc.containsKey(key)) {
+                                if (firstKeys[f] == null) firstKeys[f] = key;
+                                pairOfs.get(f).put(key, new String[] { inType, outType == null ? "" : outType });
+                            }
+                            acc.put(key, (acc.containsKey(key) ? acc.get(key) : 0.0) + Jitter.conversion(v, pcts[i], rng));
                         }
-                        acc.put(key, (acc.containsKey(key) ? acc.get(key) : 0.0) + Jitter.conversion(v, pcts[i], rng));
                     }
-                    if (firstKey == null) break;
-                    // The field carries the first pair, as it always has; every pair, the first
+                    // Each field carries its first pair, as it always has; every pair, the first
                     // included, is also listed with its damage types so none is lost.
-                    result.put(e.field, acc.get(firstKey));
-                    for (Map.Entry<String, Double> kv : acc.entrySet()) {
-                        String[] pr = pairOf.get(kv.getKey());
-                        conversionLines.add(new ConversionLine(e.field, pr[0], pr[1], kv.getValue()));
+                    for (int f = 0; f < CONV.length; f++) {
+                        if (firstKeys[f] == null) continue;
+                        Map<String, Double> acc = accs.get(f);
+                        result.put(CONV[f], acc.get(firstKeys[f]));
+                        for (Map.Entry<String, Double> kv : acc.entrySet()) {
+                            String[] pr = pairOfs.get(f).get(kv.getKey());
+                            conversionLines.add(new ConversionLine(CONV[f], pr[0], pr[1], kv.getValue()));
+                        }
                     }
                     break;
                 }

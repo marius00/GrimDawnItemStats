@@ -233,6 +233,8 @@ public final class ItemStatEngine {
     /** Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line. */
     public static final String AFFIX_ARMOR_FIELD = "defensiveProtectionBonus";
     private static final double AFFIX_ARMOR_JITTER = 20.0;
+    /** An affix's other armour field, drawn and shown with {@link #AFFIX_ARMOR}. */
+    private static final String AFFIX_BONUS_ARMOR = "defensiveBonusProtection";
 
     private static final Set<String> FIXED = new HashSet<String>(Arrays.asList(
         "characterBaseAttackSpeed", "characterManaRegen", "characterConstitution", "characterAttackSpeed",
@@ -559,17 +561,23 @@ public final class ItemStatEngine {
 
         final boolean isOffhand = "WeaponArmor_Offhand".equals(text.get("Class"));
 
-        boolean pfxHasSkill = false, sfxHasSkill = false;
+        // A relic's own skill fields draw early too, where an affix's do: measured in game on the four
+        // relics with a base Skill Energy Cost (Eye of the Storm on three seeds, and the three others):
+        // the cost takes the draw straight after the character stats, ahead of the damage. On every
+        // other item the base record's skill fields draw at the deferred Skill position.
+        final boolean isRelic = "ItemArtifact".equals(text.get("Class"));
+        boolean pfxHasSkill = false, sfxHasSkill = false, baseHasSkill = false;
         for (String f : SKILL_EARLY) {
             if (hasPrefix && pValues.containsKey(f)) pfxHasSkill = true;
             if (hasSuffix && sValues.containsKey(f)) sfxHasSkill = true;
+            if (isRelic && values.containsKey(f)) baseHasSkill = true;
         }
-        final boolean[] skillEarlyDone = { !(pfxHasSkill || sfxHasSkill) };
+        final boolean[] skillEarlyDone = { !(pfxHasSkill || sfxHasSkill || baseHasSkill) };
         final Map<String, Double> skillEarly = new HashMap<String, Double>();
 
         // Local draw-early routine (Java 8 has no nested functions; inlined via a helper class).
         SkillEarlyDrawer earlyDrawer = new SkillEarlyDrawer(skillEarlyDone, skillEarly, pfxHasSkill,
-                sfxHasSkill, pValues, sValues, pfxPct, sfxPct, rng);
+                sfxHasSkill, baseHasSkill, values, pValues, sValues, baseJitterPct, pfxPct, sfxPct, rng);
 
         for (OrderEntry e : ORDER) {
             switch (e.kind) {
@@ -578,10 +586,18 @@ public final class ItemStatEngine {
                         String cls = text.get("Class");
                         if (cls != null && cls.startsWith("Weapon")) break;
                     }
+                    // An affix's weapon physical damage on armour or jewellery is not a stat: the game
+                    // neither shows nor rolls it (278 game-built items with a weapon prefix on a non-weapon
+                    // match only with no draw for it). A shield still draws and shows it.
+                    if (e.field.equals("offensiveBonusPhysical")) {
+                        String cls = text.get("Class");
+                        if (cls != null && cls.startsWith("Armor")) break;
+                    }
                     String minF = e.field + "Min", maxF = e.field + "Max", chF = e.field + "Chance";
-                    if (!(has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
-                            || has(sValues, minF) || has(sValues, maxF) || has(mValues, minF)
-                            || has(mValues, maxF))) break;
+                    // A source with a Max but no Min is no damage at all: the game neither shows nor
+                    // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,
+                    // and every other stat on them needs the draw it would have taken).
+                    if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double[] acc = { 0.0, 0.0 }; // fMin, fSpread
                     boolean anyDrawn = false;
@@ -591,7 +607,7 @@ public final class ItemStatEngine {
                     for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
                         Map<String, Double> src = srcs[i];
-                        if (!has(src, minF) && !has(src, maxF)) continue;
+                        if (!has(src, minF)) continue;
                         double mn = get(src, minF), mx = get(src, maxF);
                         double jMn = Jitter.charJitter(mn, pcts[i], rng);
                         double jSpread = Jitter.charJitter(Math.max(0.0, mx - mn), pcts[i], rng);
@@ -696,6 +712,10 @@ public final class ItemStatEngine {
                 case RETALREFLEX:
                 case OFFREFLEX: {
                     String minF = e.field + "Min";
+                    // A base retaliation over time with no duration is not a stat: the game neither
+                    // shows nor rolls it (two faction focuses carry retaliationSlowFireMin alone). The
+                    // same rule the damage over time already follows.
+                    if (e.kind == Kind.RETALDUR && has(values, minF) && !has(values, e.field + "DurationMin")) break;
                     if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
                     earlyDrawer.draw();
                     double tot = 0.0;
@@ -718,12 +738,15 @@ public final class ItemStatEngine {
                         double[] parts = drawParts(minF, values, pValues, sValues, mValues, hasPrefix, hasSuffix, hasModifier,
                                 baseJitterPct, pfxPct, sfxPct, modPct, rng);
                         Double t = splitChance(e.field, parts, asArray(values, pValues, sValues, mValues),
-                                e.kind == Kind.RETALREFLEX ? SHAPE_NONE : SHAPE_ROUND, sp, procLines, splitChance);
+                                e.kind == Kind.RETALDUR ? SHAPE_ROUND : SHAPE_NONE, sp, procLines, splitChance);
                         if (t == null) break;
                         tot = t;
                     }
 
-                    result.put(minF, e.kind == Kind.RETALREFLEX ? tot : roundAway(tot));
+                    // Only a retaliation over time rounds its rolled value. A target's stun, freeze and the
+                    // like keep the fraction: Juggernaut's 0.7 s stun rolls to the 1.7 s the game shows
+                    // (rounded, it read 2), and every other base of theirs is whole.
+                    result.put(minF, e.kind == Kind.RETALDUR ? roundAway(tot) : tot);
                     String[] comps = e.kind == Kind.RETALDUR ? new String[] { "DurationMin", "Chance" } : new String[] { "Chance" };
                     for (String comp : comps) {
                         String cf = e.field + comp;
@@ -736,36 +759,53 @@ public final class ItemStatEngine {
                     break;
                 }
                 case CONV: {
-                    String sfx = e.field.endsWith("2") ? "2" : "";
-                    String inKey = "conversionInType" + sfx, outKey = "conversionOutType" + sfx;
-                    Map<String, Double> acc = new LinkedHashMap<String, Double>();
+                    // Both conversion slots are drawn together, record by record: the base's first
+                    // and second, then the prefix's, the suffix's and the modifier's. Drawn slot by
+                    // slot instead (every record's first, then every record's second), an affixed
+                    // item with a second base conversion read the draws crossed: c205_gun1h with
+                    // b_wpn009 (Physical to Fire 27 and Fire to Acid 37 in game, 26 and 38) and
+                    // c022_axe with ao012c (Physical to Aether 32 and Cold to Vitality 51, both 37).
+                    if (e.field.endsWith("2")) break;
                     Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
                     Map<String, String>[] texts = asTextArray(text, pText, sText, mText);
                     double[] pcts = { baseJitterPct, pfxPct, sfxPct, modPct };
                     boolean[] active = { true, hasPrefix, hasSuffix, hasModifier };
-                    String firstKey = null;
-                    Map<String, String[]> pairOf = new HashMap<String, String[]>();
+                    List<Map<String, Double>> accs = new ArrayList<Map<String, Double>>();
+                    List<Map<String, String[]>> pairOfs = new ArrayList<Map<String, String[]>>();
+                    String[] firstKeys = new String[CONV.length];
+                    for (int f = 0; f < CONV.length; f++) {
+                        accs.add(new LinkedHashMap<String, Double>());
+                        pairOfs.add(new HashMap<String, String[]>());
+                    }
                     for (int i = 0; i < 4; i++) {
                         if (!active[i]) continue;
-                        double v = get(srcs[i], e.field);
-                        String inType = texts[i].get(inKey);
-                        String outType = texts[i].get(outKey);
-                        if (inType == null || inType.isEmpty() || v == 0.0) continue;
-                        earlyDrawer.draw();
-                        String key = inType + " " + (outType == null ? "" : outType);
-                        if (!acc.containsKey(key)) {
-                            if (firstKey == null) firstKey = key;
-                            pairOf.put(key, new String[] { inType, outType == null ? "" : outType });
+                        for (int f = 0; f < CONV.length; f++) {
+                            String field = CONV[f];
+                            String sfx = field.endsWith("2") ? "2" : "";
+                            double v = get(srcs[i], field);
+                            String inType = texts[i].get("conversionInType" + sfx);
+                            String outType = texts[i].get("conversionOutType" + sfx);
+                            if (inType == null || inType.isEmpty() || v == 0.0) continue;
+                            earlyDrawer.draw();
+                            String key = inType + " " + (outType == null ? "" : outType);
+                            Map<String, Double> acc = accs.get(f);
+                            if (!acc.containsKey(key)) {
+                                if (firstKeys[f] == null) firstKeys[f] = key;
+                                pairOfs.get(f).put(key, new String[] { inType, outType == null ? "" : outType });
+                            }
+                            acc.put(key, (acc.containsKey(key) ? acc.get(key) : 0.0) + Jitter.conversion(v, pcts[i], rng));
                         }
-                        acc.put(key, (acc.containsKey(key) ? acc.get(key) : 0.0) + Jitter.conversion(v, pcts[i], rng));
                     }
-                    if (firstKey == null) break;
-                    // The field carries the first pair, as it always has; every pair, the first
+                    // Each field carries its first pair, as it always has; every pair, the first
                     // included, is also listed with its damage types so none is lost.
-                    result.put(e.field, acc.get(firstKey));
-                    for (Map.Entry<String, Double> kv : acc.entrySet()) {
-                        String[] pr = pairOf.get(kv.getKey());
-                        conversionLines.add(new ConversionLine(e.field, pr[0], pr[1], kv.getValue()));
+                    for (int f = 0; f < CONV.length; f++) {
+                        if (firstKeys[f] == null) continue;
+                        Map<String, Double> acc = accs.get(f);
+                        result.put(CONV[f], acc.get(firstKeys[f]));
+                        for (Map.Entry<String, Double> kv : acc.entrySet()) {
+                            String[] pr = pairOfs.get(f).get(kv.getKey());
+                            conversionLines.add(new ConversionLine(CONV[f], pr[0], pr[1], kv.getValue()));
+                        }
                     }
                     break;
                 }
@@ -824,11 +864,18 @@ public final class ItemStatEngine {
                         boolean anyArmor = false;
                         Map<String, Double>[] srcs = asArray(values, pValues, sValues, mValues);
                         boolean[] active = { false, hasPrefix, hasSuffix, hasModifier };
+                        // An affix's defensiveBonusProtection is the same armour: drawn in this slot at the same
+                        // 20%, added to the same "+N Armor" line (82 game-built items with an a036a/a043a/a048a
+                        // suffix; all 82 shown values, and the resistances after them, match only this way, not
+                        // at the affix's own jitter). On a base record it stays fixed and takes no draw.
                         for (int i = 1; i < 4; i++) {
-                            if (!active[i] || !has(srcs[i], f)) continue;
-                            if (!anyArmor) earlyDrawer.draw();
-                            anyArmor = true;
-                            armor += Jitter.charJitter(get(srcs[i], f), AFFIX_ARMOR_JITTER, rng);
+                            if (!active[i]) continue;
+                            for (String af : new String[] { f, AFFIX_BONUS_ARMOR }) {
+                                if (!has(srcs[i], af)) continue;
+                                if (!anyArmor) earlyDrawer.draw();
+                                anyArmor = true;
+                                armor += Jitter.charJitter(get(srcs[i], af), AFFIX_ARMOR_JITTER, rng);
+                            }
                         }
                         if (anyArmor) result.put(AFFIX_ARMOR_FIELD, armor);
                         break;
@@ -857,10 +904,11 @@ public final class ItemStatEngine {
                     }
                     double pj, sj, mj, bj;
                     if (e.kind == Kind.SKILL) {
-                        boolean early = SKILL_EARLY.contains(f) && (pfxHasSkill || sfxHasSkill);
+                        boolean early = SKILL_EARLY.contains(f) && (pfxHasSkill || sfxHasSkill || baseHasSkill);
                         if (early) {
                             mj = hasModifier ? Jitter.skillJitter(mv, modPct, rng) : 0.0;
-                            bj = Jitter.skillJitter(bv, baseJitterPct, rng);
+                            bj = baseHasSkill ? (skillEarly.containsKey("B:" + f) ? skillEarly.get("B:" + f) : 0.0)
+                                    : Jitter.skillJitter(bv, baseJitterPct, rng);
                             double[] parts = {
                                 has(values, f) ? bj : Double.NaN,
                                 skillEarly.containsKey("P:" + f) ? skillEarly.get("P:" + f) : Double.NaN,
@@ -943,7 +991,12 @@ public final class ItemStatEngine {
             if (result.containsKey(field)) continue;
             if (splitChance.contains(field)) continue;
             if (isFixed(field) && startsWithAny(field, STAT_PREFIXES)) {
-                if (has(values, field)) result.put(field, get(values, field));
+                // Energy Regenerated per second does not roll, but every source of it adds up: the
+                // game shows a base's 3.8 and a prefix's 1.8 as 5.6 (32 items, every one a sum).
+                // The other fixed fields keep the first source's value, as before.
+                if (field.equals("characterManaRegen")) {
+                    result.put(field, get(values, field) + get(pValues, field) + get(sValues, field) + get(mValues, field));
+                } else if (has(values, field)) result.put(field, get(values, field));
                 else if (has(pValues, field)) result.put(field, get(pValues, field));
                 else if (has(sValues, field)) result.put(field, get(sValues, field));
                 else if (has(mValues, field)) result.put(field, get(mValues, field));
@@ -1038,17 +1091,21 @@ public final class ItemStatEngine {
     private static final class SkillEarlyDrawer {
         private final boolean[] done;
         private final Map<String, Double> skillEarly;
-        private final boolean pfxHasSkill, sfxHasSkill;
-        private final Map<String, Double> pValues, sValues;
-        private final double pfxPct, sfxPct;
+        private final boolean pfxHasSkill, sfxHasSkill, baseHasSkill;
+        private final Map<String, Double> values, pValues, sValues;
+        private final double basePct, pfxPct, sfxPct;
         private final MinstdRandom rng;
 
         SkillEarlyDrawer(boolean[] done, Map<String, Double> skillEarly, boolean pfxHasSkill, boolean sfxHasSkill,
-                         Map<String, Double> pValues, Map<String, Double> sValues, double pfxPct, double sfxPct, MinstdRandom rng) {
+                         boolean baseHasSkill, Map<String, Double> values, Map<String, Double> pValues,
+                         Map<String, Double> sValues, double basePct, double pfxPct, double sfxPct, MinstdRandom rng) {
             this.done = done;
             this.skillEarly = skillEarly;
             this.pfxHasSkill = pfxHasSkill;
             this.sfxHasSkill = sfxHasSkill;
+            this.baseHasSkill = baseHasSkill;
+            this.values = values;
+            this.basePct = basePct;
             this.pValues = pValues;
             this.sValues = sValues;
             this.pfxPct = pfxPct;
@@ -1059,6 +1116,13 @@ public final class ItemStatEngine {
         void draw() {
             if (done[0]) return;
             done[0] = true;
+            // A relic's own part (kept apart from the affix sum; a relic carries no affixes, so
+            // where it falls against theirs has never been seen).
+            if (baseHasSkill) {
+                for (String f : SKILL_EARLY) {
+                    if (values.containsKey(f)) skillEarly.put("B:" + f, Jitter.skillJitter(values.get(f), basePct, rng));
+                }
+            }
             if (pfxHasSkill) {
                 for (String f : SKILL_EARLY) {
                     if (pValues.containsKey(f)) {

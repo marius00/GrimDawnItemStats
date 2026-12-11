@@ -357,6 +357,8 @@ public static class ItemStatEngine
     // Fields that are present on items but never draw (echoed at base value).
     // Pseudo-field for the affix armour draw; reported as AffixArmorField.
     private const string AffixArmor = "defensiveProtection";
+    /// <summary>An affix's other armour field, drawn and shown with AffixArmor.</summary>
+    private const string AffixBonusArmor = "defensiveBonusProtection";
     /// <summary>Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line.</summary>
     public const string AffixArmorField = "defensiveProtectionBonus";
     private const double AffixArmorJitter = 20.0;
@@ -643,14 +645,26 @@ public static class ItemStatEngine
         // entry), prefix first then suffix — NOT at the deferred end-of-sequence Skill position
         // where the base record's own skill fields draw. The early value is the affix's
         // contribution, summed with the base's end-drawn part.
+        // A relic's own skill fields draw early too, where an affix's do: measured in game on the
+        // four relics with a base Skill Energy Cost (Eye of the Storm on three seeds, and the three
+        // others): the cost takes the draw straight after the Char stats, ahead of the damage. On
+        // every other item the base record's skill fields draw at the deferred Skill position.
+        bool isRelic = text.TryGetValue("Class", out var relicCls) && relicCls == "ItemArtifact";
         bool pfxHasSkill = hasPrefix && SkillEarly.Any(pValues.ContainsKey);
         bool sfxHasSkill = hasSuffix && SkillEarly.Any(sValues.ContainsKey);
-        bool skillEarlyDone = !(pfxHasSkill || sfxHasSkill);
+        bool baseHasSkill = isRelic && SkillEarly.Any(values.ContainsKey);
+        bool skillEarlyDone = !(pfxHasSkill || sfxHasSkill || baseHasSkill);
         var skillEarly = new Dictionary<string, double>(StringComparer.Ordinal);
         void DrawSkillEarly()
         {
             if (skillEarlyDone) return;
             skillEarlyDone = true;
+            // A relic's own part (kept apart from the affix sum; a relic carries no affixes, so
+            // where it falls against theirs has never been seen).
+            if (baseHasSkill)
+                foreach (var f in SkillEarly)
+                    if (values.TryGetValue(f, out var v))
+                        skillEarly["B:" + f] = Jitter.Skill(v, baseJitterPct, rng);
             if (pfxHasSkill)
                 foreach (var f in SkillEarly)
                     if (pValues.TryGetValue(f, out var v))
@@ -679,11 +693,19 @@ public static class ItemStatEngine
                         && text.TryGetValue("Class", out var cls)
                         && cls.StartsWith("Weapon", StringComparison.Ordinal))
                         break; // weapon base physical: 0 draws, shown as base range (fixed)
+                    // An affix's weapon physical damage on armour or jewellery is not a stat: the game
+                    // neither shows nor rolls it (278 game-built items with a weapon prefix on a non-weapon
+                    // match only with no draw for it). A shield still draws and shows it.
+                    if (e.Field == "offensiveBonusPhysical"
+                        && text.TryGetValue("Class", out var bcls)
+                        && bcls.StartsWith("Armor", StringComparison.Ordinal))
+                        break;
                     string minF = e.Field + "Min", maxF = e.Field + "Max";
-                    bool anyPresent = values.ContainsKey(minF) || values.ContainsKey(maxF)
-                        || pValues.ContainsKey(minF) || pValues.ContainsKey(maxF)
-                        || sValues.ContainsKey(minF) || sValues.ContainsKey(maxF)
-                        || mValues.ContainsKey(minF) || mValues.ContainsKey(maxF);
+                    // A source with a Max but no Min is no damage at all: the game neither shows nor
+                    // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,
+                    // and every other stat on them needs the draw it would have taken).
+                    bool anyPresent = values.ContainsKey(minF) || pValues.ContainsKey(minF)
+                        || sValues.ContainsKey(minF) || mValues.ContainsKey(minF);
                     if (!anyPresent) break;
                     DrawSkillEarly();
                     // The value-array pair is (min, spread) where spread = max(0, max - min).
@@ -701,8 +723,7 @@ public static class ItemStatEngine
                     void AccumulateFlat(Dictionary<string, double> src, double pct, bool active, bool isBase)
                     {
                         if (!active) return;
-                        bool hasMin = src.ContainsKey(minF), hasMax = src.ContainsKey(maxF);
-                        if (!hasMin && !hasMax) return;
+                        if (!src.ContainsKey(minF)) return;
                         double mn = src.GetValueOrDefault(minF, 0.0), mx = src.GetValueOrDefault(maxF, 0.0);
                         double jMn = Jitter.Char(mn, pct, rng);
                         double jSpread = Jitter.Char(Math.Max(0.0, mx - mn), pct, rng);
@@ -846,7 +867,11 @@ public static class ItemStatEngine
                     // Chance stay fixed (taken from whichever source has them, base first). OffReflex
                     // is mechanically identical to RetalReflex: Min = seconds, one jittered draw (no
                     // scale), Chance fixed.
+                    // A base retaliation over time with no duration is not a stat: the game neither
+                    // shows nor rolls it (two faction focuses carry retaliationSlowFireMin alone). The
+                    // same rule the damage over time already follows.
                     string minF = e.Field + "Min";
+                    if (e.Kind == Kind.RetalDur && values.ContainsKey(minF) && !values.ContainsKey(e.Field + "DurationMin")) break;
                     bool present = values.ContainsKey(minF) || pValues.ContainsKey(minF) || sValues.ContainsKey(minF) || mValues.ContainsKey(minF);
                     if (!present) break;
                     DrawSkillEarly();
@@ -870,12 +895,15 @@ public static class ItemStatEngine
                     }
                     else
                     {
-                        var t = SplitChance(e.Field, DrawParts(minF), e.Kind == Kind.RetalReflex ? v => v : RoundAway);
+                        var t = SplitChance(e.Field, DrawParts(minF), e.Kind == Kind.RetalDur ? RoundAway : v => v);
                         if (t is null) break;
                         tot = t.Value;
                     }
 
-                    result[minF] = e.Kind == Kind.RetalReflex ? tot : Math.Round(tot, MidpointRounding.AwayFromZero);
+                    // Only a retaliation over time rounds its rolled value. A target's stun, freeze and the
+                    // like keep the fraction: Juggernaut's 0.7 s stun rolls to the 1.7 s the game shows
+                    // (rounded, it read 2), and every other base of theirs is whole.
+                    result[minF] = e.Kind == Kind.RetalDur ? Math.Round(tot, MidpointRounding.AwayFromZero) : tot;
                     foreach (var comp in e.Kind == Kind.RetalDur ? new[] { "DurationMin", "Chance" } : new[] { "Chance" })
                     {
                         string cf = e.Field + comp;
@@ -890,35 +918,53 @@ public static class ItemStatEngine
                 case Kind.Conv:
                 {
                     // Each source's conversionPercentage is jittered separately (base with the
-                    // default 20%, an affix with its own lootRandomizerJitter), drawing in
-                    // base → prefix → suffix order; contributions with the same In/Out type pair
-                    // sum for display.
-                    string sfx = e.Field.EndsWith("2", StringComparison.Ordinal) ? "2" : "";
-                    string inKey = "conversionInType" + sfx, outKey = "conversionOutType" + sfx;
-                    var acc = new Dictionary<(string, string), double>();
-                    var accOrder = new List<(string, string)>();
+                    // default 20%, an affix with its own lootRandomizerJitter); contributions with
+                    // the same In/Out type pair sum for display.
+                    //
+                    // Both conversion slots are drawn together, record by record: the base's first
+                    // and second, then the prefix's, the suffix's and the modifier's. Drawn slot by
+                    // slot instead (every record's first, then every record's second), an affixed
+                    // item with a second base conversion read the draws crossed: c205_gun1h with
+                    // b_wpn009 (Physical to Fire 27 and Fire to Acid 37 in game, 26 and 38) and
+                    // c022_axe with ao012c (Physical to Aether 32 and Cold to Vitality 51, both 37).
+                    if (e.Field.EndsWith("2", StringComparison.Ordinal)) break;
+                    var accs = new Dictionary<(string, string), double>[Conv.Length];
+                    var orders = new List<(string, string)>[Conv.Length];
+                    for (int f = 0; f < Conv.Length; f++)
+                    {
+                        accs[f] = new Dictionary<(string, string), double>();
+                        orders[f] = new List<(string, string)>();
+                    }
                     void AccumulateConv(Dictionary<string, double> src, Dictionary<string, string> srcText, double pct, bool active)
                     {
                         if (!active) return;
-                        double v = src.GetValueOrDefault(e.Field, 0.0);
-                        srcText.TryGetValue(inKey, out var inType);
-                        srcText.TryGetValue(outKey, out var outType);
-                        if (string.IsNullOrEmpty(inType) || v == 0.0) return; // invalid: destroyed, no draw
-                        DrawSkillEarly();
-                        var key = (inType!, outType ?? "");
-                        if (!acc.ContainsKey(key)) accOrder.Add(key);
-                        acc[key] = acc.GetValueOrDefault(key) + Jitter.Conversion(v, pct, rng);
+                        for (int f = 0; f < Conv.Length; f++)
+                        {
+                            string field = Conv[f];
+                            string sfx = field.EndsWith("2", StringComparison.Ordinal) ? "2" : "";
+                            double v = src.GetValueOrDefault(field, 0.0);
+                            srcText.TryGetValue("conversionInType" + sfx, out var inType);
+                            srcText.TryGetValue("conversionOutType" + sfx, out var outType);
+                            if (string.IsNullOrEmpty(inType) || v == 0.0) continue; // invalid: destroyed, no draw
+                            DrawSkillEarly();
+                            var key = (inType!, outType ?? "");
+                            if (!accs[f].ContainsKey(key)) orders[f].Add(key);
+                            accs[f][key] = accs[f].GetValueOrDefault(key) + Jitter.Conversion(v, pct, rng);
+                        }
                     }
                     AccumulateConv(values, text, baseJitterPct, true);
                     AccumulateConv(pValues, pText, pfxPct, hasPrefix);
                     AccumulateConv(sValues, sText, sfxPct, hasSuffix);
                     AccumulateConv(mValues, mText, modPct, hasModifier);
-                    if (accOrder.Count == 0) break;
-                    // The field carries the first pair, as it always has; every pair, the first
+                    // Each field carries its first pair, as it always has; every pair, the first
                     // included, is also listed with its damage types so none is lost.
-                    result[e.Field] = acc[accOrder[0]];
-                    foreach (var k in accOrder)
-                        conversionLines.Add(new ConversionLine(e.Field, k.Item1, k.Item2, acc[k]));
+                    for (int f = 0; f < Conv.Length; f++)
+                    {
+                        if (orders[f].Count == 0) continue;
+                        result[Conv[f]] = accs[f][orders[f][0]];
+                        foreach (var k in orders[f])
+                            conversionLines.Add(new ConversionLine(Conv[f], k.Item1, k.Item2, accs[f][k]));
+                    }
                     break;
                 }
                 case Kind.Leech:
@@ -984,12 +1030,20 @@ public static class ItemStatEngine
                     {
                         double armor = 0.0;
                         bool anyArmor = false;
+                        // An affix's defensiveBonusProtection is the same armour: drawn in this slot at the same
+                        // 20%, added to the same "+N Armor" line (82 game-built items with an a036a/a043a/a048a
+                        // suffix; all 82 shown values, and the resistances after them, match only this way, not
+                        // at the affix's own jitter). On a base record it stays fixed and takes no draw.
                         void AccumulateArmor(Dictionary<string, double> src, bool active)
                         {
-                            if (!active || !src.TryGetValue(AffixArmor, out var a)) return;
-                            if (!anyArmor) DrawSkillEarly();
-                            anyArmor = true;
-                            armor += Jitter.Char(a, AffixArmorJitter, rng);
+                            if (!active) return;
+                            foreach (var af in new[] { AffixArmor, AffixBonusArmor })
+                            {
+                                if (!src.TryGetValue(af, out var a)) continue;
+                                if (!anyArmor) DrawSkillEarly();
+                                anyArmor = true;
+                                armor += Jitter.Char(a, AffixArmorJitter, rng);
+                            }
                         }
                         AccumulateArmor(pValues, hasPrefix);
                         AccumulateArmor(sValues, hasSuffix);
@@ -1036,13 +1090,15 @@ public static class ItemStatEngine
                     double pj, sj, mj, bj;
                     if (e.Kind == Kind.Skill)
                     {
-                        bool early = SkillEarly.Contains(e.Field) && (pfxHasSkill || sfxHasSkill);
+                        bool early = SkillEarly.Contains(e.Field) && (pfxHasSkill || sfxHasSkill || baseHasSkill);
                         if (early)
                         {
                             // Affix contributions were drawn early (see DrawSkillEarly); only the
-                            // base record's own part draws here at the deferred Skill position.
+                            // base record's own part draws here at the deferred Skill position,
+                            // unless the item is a relic, whose part was drawn early as well.
                             mj = hasModifier ? Jitter.Skill(mv, modPct, rng) : 0.0;
-                            bj = Jitter.Skill(bv, baseJitterPct, rng);
+                            bj = baseHasSkill ? skillEarly.GetValueOrDefault("B:" + e.Field)
+                                : Jitter.Skill(bv, baseJitterPct, rng);
                             var earlyParts = new[]
                             {
                                 values.ContainsKey(e.Field) ? bj : double.NaN,
@@ -1134,7 +1190,13 @@ public static class ItemStatEngine
             if (splitChance.Contains(field)) continue;
             if (IsFixed(field) && StatPrefixes.Any(p => field.StartsWith(p, StringComparison.Ordinal)))
             {
-                if (values.TryGetValue(field, out var bval)) result[field] = bval;
+                // Energy Regenerated per second does not roll, but every source of it adds up: the
+                // game shows a base's 3.8 and a prefix's 1.8 as 5.6 (32 items, every one a sum).
+                // The other fixed fields keep the first source's value, as before.
+                if (field == "characterManaRegen")
+                    result[field] = values.GetValueOrDefault(field) + pValues.GetValueOrDefault(field)
+                        + sValues.GetValueOrDefault(field) + mValues.GetValueOrDefault(field);
+                else if (values.TryGetValue(field, out var bval)) result[field] = bval;
                 else if (pValues.TryGetValue(field, out var pval)) result[field] = pval;
                 else if (sValues.TryGetValue(field, out var sval)) result[field] = sval;
                 else if (mValues.TryGetValue(field, out var mval)) result[field] = mval;

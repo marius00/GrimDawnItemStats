@@ -148,6 +148,8 @@ const SKILL_EARLY = new Set(['skillCooldownReduction', 'skillManaCostReduction']
 
 // Pseudo-field for the affix armour draw; reported as AFFIX_ARMOR_FIELD.
 const AFFIX_ARMOR = 'defensiveProtection';
+// An affix's other armour field, drawn and shown with AFFIX_ARMOR.
+const AFFIX_BONUS_ARMOR = 'defensiveBonusProtection';
 /** Result key for armour added by a prefix, suffix or modifier, shown as its own "+N Armor" line. */
 export const AFFIX_ARMOR_FIELD = 'defensiveProtectionBonus';
 const AFFIX_ARMOR_JITTER = 20.0;
@@ -443,13 +445,24 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
   const scalarPresent = (f) => has(values, f) || has(pValues, f) || has(sValues, f) || has(mValues, f);
   const isOffhand = text['Class'] === 'WeaponArmor_Offhand';
 
+  // A relic's own skill fields draw early too, where an affix's do: measured in game on the four
+  // relics with a base Skill Energy Cost (Eye of the Storm on three seeds, and the three others):
+  // the cost takes the draw straight after the Char stats, ahead of the damage. On every other
+  // item the base record's skill fields draw at the deferred Skill position.
+  const isRelic = text['Class'] === 'ItemArtifact';
   const pfxHasSkill = hasPrefix && [...SKILL_EARLY].some((f) => has(pValues, f));
   const sfxHasSkill = hasSuffix && [...SKILL_EARLY].some((f) => has(sValues, f));
-  let skillEarlyDone = !(pfxHasSkill || sfxHasSkill);
+  const baseHasSkill = isRelic && [...SKILL_EARLY].some((f) => has(values, f));
+  let skillEarlyDone = !(pfxHasSkill || sfxHasSkill || baseHasSkill);
   const skillEarly = Object.create(null);
   function drawSkillEarly() {
     if (skillEarlyDone) return;
     skillEarlyDone = true;
+    // A relic's own part (kept apart from the affix sum; a relic carries no affixes, so where it
+    // falls against theirs has never been seen).
+    if (baseHasSkill)
+      for (const f of SKILL_EARLY)
+        if (has(values, f)) skillEarly['B:' + f] = jitterSkill(values[f], baseJitterPercent, rng);
     if (pfxHasSkill)
       for (const f of SKILL_EARLY)
         if (has(pValues, f)) {
@@ -471,15 +484,22 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
       case 'Flat': {
         if (e.field === 'offensivePhysical' && typeof text['Class'] === 'string' && text['Class'].startsWith('Weapon'))
           break; // weapon base physical: fixed
+        // An affix's weapon physical damage on armour or jewellery is not a stat: the game
+        // neither shows nor rolls it (278 game-built items with a weapon prefix on a non-weapon
+        // match only with no draw for it). A shield still draws and shows it.
+        if (e.field === 'offensiveBonusPhysical' && typeof text['Class'] === 'string' && text['Class'].startsWith('Armor'))
+          break;
         const minF = e.field + 'Min', maxF = e.field + 'Max', chF = e.field + 'Chance';
-        const anyPresent = has(values, minF) || has(values, maxF) || has(pValues, minF) || has(pValues, maxF)
-          || has(sValues, minF) || has(sValues, maxF) || has(mValues, minF) || has(mValues, maxF);
+        // A source with a Max but no Min is no damage at all: the game neither shows nor
+        // rolls it (four faction chest pieces carry offensiveFireMax/LightningMax alone,
+        // and every other stat on them needs the draw it would have taken).
+        const anyPresent = has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF);
         if (!anyPresent) break;
         drawSkillEarly();
         let fMin = 0.0, fSpread = 0.0, anyDrawn = false;
         const accumulateFlat = (src, pct, active, isBase) => {
           if (!active) return;
-          if (!has(src, minF) && !has(src, maxF)) return;
+          if (!has(src, minF)) return;
           const mn = get(src, minF), mx = get(src, maxF);
           const jMn = jitterChar(mn, pct, rng);
           const jSpread = jitterChar(Math.max(0.0, mx - mn), pct, rng);
@@ -586,7 +606,11 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
       case 'RetalDur':
       case 'RetalReflex':
       case 'OffReflex': {
+        // A base retaliation over time with no duration is not a stat: the game neither
+        // shows nor rolls it (two faction focuses carry retaliationSlowFireMin alone). The
+        // same rule the damage over time already follows.
         const minF = e.field + 'Min';
+        if (e.kind === 'RetalDur' && has(values, minF) && !has(values, e.field + 'DurationMin')) break;
         if (!(has(values, minF) || has(pValues, minF) || has(sValues, minF) || has(mValues, minF))) break;
         drawSkillEarly();
         let tot = 0.0;
@@ -604,12 +628,15 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
           }
           result[maxF] = roundAway(tot) + roundAway(spread);
         } else {
-          const t = splitChanceParts(e.field, drawParts(minF), e.kind === 'RetalReflex' ? identity : roundAway);
+          const t = splitChanceParts(e.field, drawParts(minF), e.kind === 'RetalDur' ? roundAway : identity);
           if (t === null) break;
           tot = t;
         }
 
-        result[minF] = e.kind === 'RetalReflex' ? tot : roundAway(tot);
+        // Only a retaliation over time rounds its rolled value. A target's stun, freeze and the
+        // like keep the fraction: Juggernaut's 0.7 s stun rolls to the 1.7 s the game shows
+        // (rounded, it read 2), and every other base of theirs is whole.
+        result[minF] = e.kind === 'RetalDur' ? roundAway(tot) : tot;
         const comps = e.kind === 'RetalDur' ? ['DurationMin', 'Chance'] : ['Chance'];
         for (const comp of comps) {
           const cf = e.field + comp;
@@ -622,34 +649,44 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         break;
       }
       case 'Conv': {
-        const sfx = e.field.endsWith('2') ? '2' : '';
-        const inKey = 'conversionInType' + sfx, outKey = 'conversionOutType' + sfx;
-        const acc = new Map();
-        const accOrder = [];
-        const pairOf = new Map();
+        // Both conversion slots are drawn together, record by record: the base's first and
+        // second, then the prefix's, the suffix's and the modifier's. Drawn slot by slot instead
+        // (every record's first, then every record's second), an affixed item with a second base
+        // conversion read the draws crossed: c205_gun1h with b_wpn009 (Physical to Fire 27 and
+        // Fire to Acid 37 in game, 26 and 38) and c022_axe with ao012c (Physical to Aether 32 and
+        // Cold to Vitality 51, both 37).
+        if (e.field.endsWith('2')) break;
+        const accs = CONV.map(() => new Map());
+        const orders = CONV.map(() => []);
+        const pairOfs = CONV.map(() => new Map());
         const accumulateConv = (srcVals, srcText, pct, active) => {
           if (!active) return;
-          const v = get(srcVals, e.field);
-          const inType = srcText[inKey];
-          const outType = srcText[outKey];
-          if (!inType || v === 0.0) return; // invalid: destroyed, no draw
-          drawSkillEarly();
-          const key = inType + ' ' + (outType ?? '');
-          if (!acc.has(key)) { accOrder.push(key); pairOf.set(key, [inType, outType ?? '']); }
-          acc.set(key, (acc.get(key) ?? 0) + jitterConversion(v, pct, rng));
+          CONV.forEach((field, f) => {
+            const sfx = field.endsWith('2') ? '2' : '';
+            const v = get(srcVals, field);
+            const inType = srcText['conversionInType' + sfx];
+            const outType = srcText['conversionOutType' + sfx];
+            if (!inType || v === 0.0) return; // invalid: destroyed, no draw
+            drawSkillEarly();
+            const key = inType + ' ' + (outType ?? '');
+            if (!accs[f].has(key)) { orders[f].push(key); pairOfs[f].set(key, [inType, outType ?? '']); }
+            accs[f].set(key, (accs[f].get(key) ?? 0) + jitterConversion(v, pct, rng));
+          });
         };
         accumulateConv(values, text, baseJitterPercent, true);
         accumulateConv(pValues, pText, pfxPct, hasPrefix);
         accumulateConv(sValues, sText, sfxPct, hasSuffix);
         accumulateConv(mValues, mText, modPct, hasModifier);
-        if (accOrder.length === 0) break;
-        // The field carries the first pair, as it always has; every pair, the first included, is
+        // Each field carries its first pair, as it always has; every pair, the first included, is
         // also listed with its damage types so none is lost.
-        result[e.field] = acc.get(accOrder[0]);
-        for (const k of accOrder) {
-          const [inType, outType] = pairOf.get(k);
-          conversionLines.push({ field: e.field, inType, outType, value: acc.get(k) });
-        }
+        CONV.forEach((field, f) => {
+          if (orders[f].length === 0) return;
+          result[field] = accs[f].get(orders[f][0]);
+          for (const k of orders[f]) {
+            const [inType, outType] = pairOfs[f].get(k);
+            conversionLines.push({ field, inType, outType, value: accs[f].get(k) });
+          }
+        });
         break;
       }
       case 'Leech': {
@@ -698,11 +735,18 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         const f = e.field;
         if (e.kind === 'Def' && f === AFFIX_ARMOR) {
           let armor = 0.0, anyArmor = false;
+          // An affix's defensiveBonusProtection is the same armour: drawn in this slot at the same
+          // 20%, added to the same "+N Armor" line (82 game-built items with an a036a/a043a/a048a
+          // suffix; all 82 shown values, and the resistances after them, match only this way, not
+          // at the affix's own jitter). On a base record it stays fixed and takes no draw.
           for (const [src, active] of [[pValues, hasPrefix], [sValues, hasSuffix], [mValues, hasModifier]]) {
-            if (!active || !has(src, f)) continue;
-            if (!anyArmor) drawSkillEarly();
-            anyArmor = true;
-            armor += jitterChar(src[f], AFFIX_ARMOR_JITTER, rng);
+            if (!active) continue;
+            for (const af of [f, AFFIX_BONUS_ARMOR]) {
+              if (!has(src, af)) continue;
+              if (!anyArmor) drawSkillEarly();
+              anyArmor = true;
+              armor += jitterChar(src[af], AFFIX_ARMOR_JITTER, rng);
+            }
           }
           if (anyArmor) result[AFFIX_ARMOR_FIELD] = armor;
           break;
@@ -732,10 +776,10 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         }
         let pj, sj, mj, bj;
         if (e.kind === 'Skill') {
-          const early = SKILL_EARLY.has(f) && (pfxHasSkill || sfxHasSkill);
+          const early = SKILL_EARLY.has(f) && (pfxHasSkill || sfxHasSkill || baseHasSkill);
           if (early) {
             mj = hasModifier ? jitterSkill(mv, modPct, rng) : 0.0;
-            bj = jitterSkill(bv, baseJitterPercent, rng);
+            bj = baseHasSkill ? (skillEarly['B:' + f] ?? 0.0) : jitterSkill(bv, baseJitterPercent, rng);
             const earlyParts = [
               has(values, f) ? bj : NaN,
               ('P:' + f) in skillEarly ? skillEarly['P:' + f] : NaN,
@@ -807,7 +851,11 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
     if (has(result, field)) continue;
     if (splitChance.has(field)) continue;
     if (isFixed(field) && STAT_PREFIXES.some((p) => field.startsWith(p))) {
-      if (has(values, field)) result[field] = values[field];
+      // Energy Regenerated per second does not roll, but every source of it adds up: the
+      // game shows a base's 3.8 and a prefix's 1.8 as 5.6 (32 items, every one a sum).
+      // The other fixed fields keep the first source's value, as before.
+      if (field === 'characterManaRegen') result[field] = get(values, field) + get(pValues, field) + get(sValues, field) + get(mValues, field);
+      else if (has(values, field)) result[field] = values[field];
       else if (has(pValues, field)) result[field] = pValues[field];
       else if (has(sValues, field)) result[field] = sValues[field];
       else if (has(mValues, field)) result[field] = mValues[field];

@@ -918,35 +918,53 @@ public static class ItemStatEngine
                 case Kind.Conv:
                 {
                     // Each source's conversionPercentage is jittered separately (base with the
-                    // default 20%, an affix with its own lootRandomizerJitter), drawing in
-                    // base → prefix → suffix order; contributions with the same In/Out type pair
-                    // sum for display.
-                    string sfx = e.Field.EndsWith("2", StringComparison.Ordinal) ? "2" : "";
-                    string inKey = "conversionInType" + sfx, outKey = "conversionOutType" + sfx;
-                    var acc = new Dictionary<(string, string), double>();
-                    var accOrder = new List<(string, string)>();
+                    // default 20%, an affix with its own lootRandomizerJitter); contributions with
+                    // the same In/Out type pair sum for display.
+                    //
+                    // Both conversion slots are drawn together, record by record: the base's first
+                    // and second, then the prefix's, the suffix's and the modifier's. Drawn slot by
+                    // slot instead (every record's first, then every record's second), an affixed
+                    // item with a second base conversion read the draws crossed: c205_gun1h with
+                    // b_wpn009 (Physical to Fire 27 and Fire to Acid 37 in game, 26 and 38) and
+                    // c022_axe with ao012c (Physical to Aether 32 and Cold to Vitality 51, both 37).
+                    if (e.Field.EndsWith("2", StringComparison.Ordinal)) break;
+                    var accs = new Dictionary<(string, string), double>[Conv.Length];
+                    var orders = new List<(string, string)>[Conv.Length];
+                    for (int f = 0; f < Conv.Length; f++)
+                    {
+                        accs[f] = new Dictionary<(string, string), double>();
+                        orders[f] = new List<(string, string)>();
+                    }
                     void AccumulateConv(Dictionary<string, double> src, Dictionary<string, string> srcText, double pct, bool active)
                     {
                         if (!active) return;
-                        double v = src.GetValueOrDefault(e.Field, 0.0);
-                        srcText.TryGetValue(inKey, out var inType);
-                        srcText.TryGetValue(outKey, out var outType);
-                        if (string.IsNullOrEmpty(inType) || v == 0.0) return; // invalid: destroyed, no draw
-                        DrawSkillEarly();
-                        var key = (inType!, outType ?? "");
-                        if (!acc.ContainsKey(key)) accOrder.Add(key);
-                        acc[key] = acc.GetValueOrDefault(key) + Jitter.Conversion(v, pct, rng);
+                        for (int f = 0; f < Conv.Length; f++)
+                        {
+                            string field = Conv[f];
+                            string sfx = field.EndsWith("2", StringComparison.Ordinal) ? "2" : "";
+                            double v = src.GetValueOrDefault(field, 0.0);
+                            srcText.TryGetValue("conversionInType" + sfx, out var inType);
+                            srcText.TryGetValue("conversionOutType" + sfx, out var outType);
+                            if (string.IsNullOrEmpty(inType) || v == 0.0) continue; // invalid: destroyed, no draw
+                            DrawSkillEarly();
+                            var key = (inType!, outType ?? "");
+                            if (!accs[f].ContainsKey(key)) orders[f].Add(key);
+                            accs[f][key] = accs[f].GetValueOrDefault(key) + Jitter.Conversion(v, pct, rng);
+                        }
                     }
                     AccumulateConv(values, text, baseJitterPct, true);
                     AccumulateConv(pValues, pText, pfxPct, hasPrefix);
                     AccumulateConv(sValues, sText, sfxPct, hasSuffix);
                     AccumulateConv(mValues, mText, modPct, hasModifier);
-                    if (accOrder.Count == 0) break;
-                    // The field carries the first pair, as it always has; every pair, the first
+                    // Each field carries its first pair, as it always has; every pair, the first
                     // included, is also listed with its damage types so none is lost.
-                    result[e.Field] = acc[accOrder[0]];
-                    foreach (var k in accOrder)
-                        conversionLines.Add(new ConversionLine(e.Field, k.Item1, k.Item2, acc[k]));
+                    for (int f = 0; f < Conv.Length; f++)
+                    {
+                        if (orders[f].Count == 0) continue;
+                        result[Conv[f]] = accs[f][orders[f][0]];
+                        foreach (var k in orders[f])
+                            conversionLines.Add(new ConversionLine(Conv[f], k.Item1, k.Item2, accs[f][k]));
+                    }
                     break;
                 }
                 case Kind.Leech:

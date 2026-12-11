@@ -649,34 +649,44 @@ function computeCore(baseDict, seed, prefixDict, suffixDict, modifierDict, baseJ
         break;
       }
       case 'Conv': {
-        const sfx = e.field.endsWith('2') ? '2' : '';
-        const inKey = 'conversionInType' + sfx, outKey = 'conversionOutType' + sfx;
-        const acc = new Map();
-        const accOrder = [];
-        const pairOf = new Map();
+        // Both conversion slots are drawn together, record by record: the base's first and
+        // second, then the prefix's, the suffix's and the modifier's. Drawn slot by slot instead
+        // (every record's first, then every record's second), an affixed item with a second base
+        // conversion read the draws crossed: c205_gun1h with b_wpn009 (Physical to Fire 27 and
+        // Fire to Acid 37 in game, 26 and 38) and c022_axe with ao012c (Physical to Aether 32 and
+        // Cold to Vitality 51, both 37).
+        if (e.field.endsWith('2')) break;
+        const accs = CONV.map(() => new Map());
+        const orders = CONV.map(() => []);
+        const pairOfs = CONV.map(() => new Map());
         const accumulateConv = (srcVals, srcText, pct, active) => {
           if (!active) return;
-          const v = get(srcVals, e.field);
-          const inType = srcText[inKey];
-          const outType = srcText[outKey];
-          if (!inType || v === 0.0) return; // invalid: destroyed, no draw
-          drawSkillEarly();
-          const key = inType + ' ' + (outType ?? '');
-          if (!acc.has(key)) { accOrder.push(key); pairOf.set(key, [inType, outType ?? '']); }
-          acc.set(key, (acc.get(key) ?? 0) + jitterConversion(v, pct, rng));
+          CONV.forEach((field, f) => {
+            const sfx = field.endsWith('2') ? '2' : '';
+            const v = get(srcVals, field);
+            const inType = srcText['conversionInType' + sfx];
+            const outType = srcText['conversionOutType' + sfx];
+            if (!inType || v === 0.0) return; // invalid: destroyed, no draw
+            drawSkillEarly();
+            const key = inType + ' ' + (outType ?? '');
+            if (!accs[f].has(key)) { orders[f].push(key); pairOfs[f].set(key, [inType, outType ?? '']); }
+            accs[f].set(key, (accs[f].get(key) ?? 0) + jitterConversion(v, pct, rng));
+          });
         };
         accumulateConv(values, text, baseJitterPercent, true);
         accumulateConv(pValues, pText, pfxPct, hasPrefix);
         accumulateConv(sValues, sText, sfxPct, hasSuffix);
         accumulateConv(mValues, mText, modPct, hasModifier);
-        if (accOrder.length === 0) break;
-        // The field carries the first pair, as it always has; every pair, the first included, is
+        // Each field carries its first pair, as it always has; every pair, the first included, is
         // also listed with its damage types so none is lost.
-        result[e.field] = acc.get(accOrder[0]);
-        for (const k of accOrder) {
-          const [inType, outType] = pairOf.get(k);
-          conversionLines.push({ field: e.field, inType, outType, value: acc.get(k) });
-        }
+        CONV.forEach((field, f) => {
+          if (orders[f].length === 0) return;
+          result[field] = accs[f].get(orders[f][0]);
+          for (const k of orders[f]) {
+            const [inType, outType] = pairOfs[f].get(k);
+            conversionLines.push({ field, inType, outType, value: accs[f].get(k) });
+          }
+        });
         break;
       }
       case 'Leech': {
